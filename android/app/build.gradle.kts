@@ -11,8 +11,8 @@ android {
         applicationId = "com.pulsebt.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 50
-        versionName = "5.0.0"
+        versionCode = 60
+        versionName = "6.0.0"
     }
 
     buildTypes {
@@ -28,6 +28,10 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+        freeCompilerArgs += listOf(
+            "-opt-in=androidx.compose.foundation.ExperimentalFoundationApi",
+            "-opt-in=androidx.compose.material3.ExperimentalMaterial3Api"
+        )
     }
 
     buildFeatures {
@@ -50,4 +54,5 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("dev.chrisbanes.haze:haze:0.7.3")
 }
