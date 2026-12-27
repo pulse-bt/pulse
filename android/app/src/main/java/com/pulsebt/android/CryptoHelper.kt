@@ -7,26 +7,66 @@ import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECPoint
 import java.security.spec.ECPublicKeySpec
+import java.security.spec.PKCS8EncodedKeySpec
+import java.security.spec.X509EncodedKeySpec
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-class CryptoHelper {
+class CryptoHelper(store: SecureStore) {
     companion object {
         private const val NONCE_SIZE = 12
         private const val TAG_BITS = 128
     }
 
     private val keyPair: KeyPair
-    private val peerKeys = mutableMapOf<String, SecretKeySpec>()
-    private val peerFingerprints = mutableMapOf<String, String>()
+    private val peerKeys = ConcurrentHashMap<String, SecretKeySpec>()
+    private val peerFingerprints = ConcurrentHashMap<String, String>()
     private val fpEmojis = listOf("🦊","⚡️","🌊","🚀","🔐","🌙","🔥","🎧","👾","💎","🛰️","🛡️","🍀","🎯","🧩","⭐️")
 
     init {
-        val kpg = KeyPairGenerator.getInstance("EC")
-        kpg.initialize(ECGenParameterSpec("secp256r1"))
-        keyPair = kpg.generateKeyPair()
+        keyPair = saved(store) ?: KeyPairGenerator.getInstance("EC").run {
+            initialize(ECGenParameterSpec("secp256r1"))
+            generateKeyPair()
+        }.also {
+            store.put("ec_public", it.public.encoded)
+            store.put("ec_private", it.private.encoded)
+        }
+    }
+
+    /** The key must survive restarts: people encrypt messages with its public half. */
+    private fun saved(store: SecureStore): KeyPair? = try {
+        val pub = store.get("ec_public")
+        val priv = store.get("ec_private")
+        if (pub == null || priv == null) null else KeyFactory.getInstance("EC").let {
+            KeyPair(it.generatePublic(X509EncodedKeySpec(pub)), it.generatePrivate(PKCS8EncodedKeySpec(priv)))
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    fun hasKey(peerId: String): Boolean = peerKeys.containsKey(peerId)
+
+    /** Online chats use only the key agreed with the peer. There is no fallback key. */
+    fun encryptOnline(plain: ByteArray, peerId: String): ByteArray? {
+        val key = peerKeys[peerId] ?: return null
+        val nonce = ByteArray(NONCE_SIZE).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(TAG_BITS, nonce))
+        return nonce + cipher.doFinal(plain)
+    }
+
+    fun decryptOnline(combined: ByteArray, peerId: String): ByteArray? {
+        val key = peerKeys[peerId] ?: return null
+        return try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, combined, 0, NONCE_SIZE))
+            cipher.doFinal(combined, NONCE_SIZE, combined.size - NONCE_SIZE)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /** 65-byte uncompressed X9.63 P-256 public key (0x04 || X || Y) — 100% compatible with iOS CryptoKit */

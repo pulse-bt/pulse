@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import MultipeerConnectivity
 import CoreBluetooth
+import Combine
 
 final class MeshManager: NSObject, ObservableObject {
     static let serviceType = "pulse-bt"
@@ -27,6 +28,9 @@ final class MeshManager: NSObject, ObservableObject {
     @Published var myAvatarPhotoData: Data? {
         didSet { UserDefaults.standard.set(myAvatarPhotoData, forKey: "pulse_avatar_photo") }
     }
+    @Published var myColor: String {
+        didSet { UserDefaults.standard.set(myColor, forKey: "pulse_color") }
+    }
     @Published var defaultTTL: TTLOption = .off
     @Published var soundEnabled: Bool {
         didSet { UserDefaults.standard.set(soundEnabled, forKey: "pulse_sound") }
@@ -50,6 +54,20 @@ final class MeshManager: NSObject, ObservableObject {
     @Published var stories: [PulseStory] = []
     @Published var ecdhPeerIds: Set<String> = []
 
+    // Online chat state (see OnlineChat.swift)
+    @Published var profiles: [String: RemoteUserProfile] = [:]
+    @Published var typingUntil: [String: Date] = [:]
+    var activeChatId: String?
+    var outbox: [OutboxItem] = []
+    var profileLoadedAt: [String: Date] = [:]
+    var keyWaiters: [String: [(Bool) -> Void]] = [:]
+    var inFlight: Set<String> = []
+    var processing: Set<String> = []
+    var handledIds: Set<String> = []
+    private var forwarding: Set<AnyCancellable> = []
+    private var pendingSave: DispatchWorkItem?
+    private let saveQueue = DispatchQueue(label: "pulse.history")
+
     let crypto = CryptoHelper()
     let voiceAndNotify = VoiceAndNotifyManager()
     let onlineRelay = OnlineRelayManager()
@@ -58,11 +76,13 @@ final class MeshManager: NSObject, ObservableObject {
     private struct PersistedStore: Codable {
         let rooms: [ChatRoom]
         let messages: [String: [ChatMessage]]
+        var outbox: [OutboxItem]? = nil
+        var profiles: [String: RemoteUserProfile]? = nil
     }
 
     private var storeURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("pulse_history.json")
+            .appendingPathComponent(myUsername.isEmpty ? "pulse_history.json" : "pulse_history_\(myUsername.lowercased()).json")
     }
 
     // Multipeer
@@ -92,6 +112,7 @@ final class MeshManager: NSObject, ObservableObject {
         self.myBio = UserDefaults.standard.string(forKey: "pulse_bio") ?? ""
         self.myAvatar = UserDefaults.standard.string(forKey: "pulse_avatar") ?? "⚡️"
         self.myAvatarPhotoData = UserDefaults.standard.data(forKey: "pulse_avatar_photo")
+        self.myColor = UserDefaults.standard.string(forKey: "pulse_color") ?? ""
         self.soundEnabled = UserDefaults.standard.object(forKey: "pulse_sound") as? Bool ?? true
         self.hapticsEnabled = UserDefaults.standard.object(forKey: "pulse_haptics") as? Bool ?? true
         self.photoQuality = UserDefaults.standard.object(forKey: "pulse_photo_quality") as? Int ?? 1
@@ -99,98 +120,15 @@ final class MeshManager: NSObject, ObservableObject {
 
         super.init()
 
+        // Screens watch this object, so pass on changes of the two objects inside it
+        onlineRelay.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &forwarding)
+        voiceAndNotify.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &forwarding)
+
         loadHistory()
         setupOnlineRelay()
         setupMultipeer()
         setupBLE()
         startCleanupTimer()
-    }
-
-    private func setupOnlineRelay() {
-        onlineRelay.onMessageReceived = { [weak self] id, fromUser, body in
-            guard let self = self else { return }
-            let deliverMessage: (String, Data?, Data?) -> Void = { plainText, imgData, audData in
-                let chatId = "online_\(fromUser)"
-                if !self.rooms.contains(where: { $0.id == chatId }) {
-                    self.rooms.insert(
-                        ChatRoom(id: chatId, title: "@\(fromUser)", avatar: "🌐", isGroup: false, memberIds: [chatId], lastMessageText: plainText, lastMessageDate: Date(), supportsPhotos: true),
-                        at: 0
-                    )
-                }
-                let msg = ChatMessage(
-                    id: id,
-                    chatId: chatId,
-                    senderId: chatId,
-                    senderName: "@\(fromUser)",
-                    text: plainText,
-                    imageData: imgData,
-                    audioData: audData,
-                    timestamp: Date(),
-                    isFromMe: false,
-                    status: .delivered,
-                    ttlSeconds: 0,
-                    expiresAt: nil
-                )
-                self.appendMessage(msg)
-                self.voiceAndNotify.sendLocalNotification(title: "@\(fromUser)", body: plainText)
-            }
-
-            let withPeerKey: (@escaping () -> Void) -> Void = { done in
-                if self.crypto.hasECDHKey(for: fromUser) {
-                    done()
-                } else {
-                    self.onlineRelay.fetchUserProfile(username: fromUser) { prof in
-                        if let pk = prof?.public_key, !pk.isEmpty {
-                            _ = self.crypto.deriveSharedKey(peerId: fromUser, remotePublicKeyBase64: pk)
-                        }
-                        done()
-                    }
-                }
-            }
-
-            if body.hasPrefix("E2E_VOICE:") {
-                let b64 = String(body.dropFirst("E2E_VOICE:".count))
-                withPeerKey {
-                    if let cipher = Data(base64Encoded: b64),
-                       let rawAudio = self.crypto.decrypt(cipher, peerId: fromUser, passphrase: "") {
-                        deliverMessage("Голосовое сообщение", nil, rawAudio)
-                    } else {
-                        deliverMessage("🔒 Зашифрованное голосовое", nil, nil)
-                    }
-                }
-            } else if body.hasPrefix("E2E_PHOTO:") {
-                let b64 = String(body.dropFirst("E2E_PHOTO:".count))
-                withPeerKey {
-                    if let cipher = Data(base64Encoded: b64),
-                       let rawImg = self.crypto.decrypt(cipher, peerId: fromUser, passphrase: "") {
-                        deliverMessage("Фото", rawImg, nil)
-                    } else {
-                        deliverMessage("🔒 Зашифрованное фото", nil, nil)
-                    }
-                }
-            } else if body.hasPrefix("E2E:") {
-                let b64 = String(body.dropFirst(4))
-                withPeerKey {
-                    if let cipher = Data(base64Encoded: b64),
-                       let plain = self.crypto.decrypt(cipher, peerId: fromUser, passphrase: ""),
-                       let str = String(data: plain, encoding: .utf8) {
-                        deliverMessage(str, nil, nil)
-                    } else {
-                        deliverMessage("🔒 Зашифрованное сообщение", nil, nil)
-                    }
-                }
-            } else {
-                deliverMessage(body, nil, nil)
-            }
-        }
-        onlineRelay.onAckReceived = { [weak self] id, delivered in
-            if delivered {
-                self?.markDelivered(messageId: id, chatId: "")
-            }
-        }
-        if !myUsername.isEmpty {
-            onlineRelay.connect(username: myUsername)
-        }
     }
 
     func openOnlineChat(username: String) -> ChatRoom {
@@ -205,9 +143,9 @@ final class MeshManager: NSObject, ObservableObject {
             avatar: "🌐",
             isGroup: false,
             memberIds: [chatId],
-            lastMessageText: "Онлайн-чат через сервер Pulse",
+            lastMessageText: "Нет сообщений",
             lastMessageDate: Date(),
-            supportsPhotos: false
+            supportsPhotos: true
         )
         rooms.insert(room, at: 0)
         saveHistory()
@@ -215,17 +153,97 @@ final class MeshManager: NSObject, ObservableObject {
     }
 
     private func loadHistory() {
-        guard let data = try? Data(contentsOf: storeURL),
-              let store = try? JSONDecoder().decode(PersistedStore.self, from: data) else { return }
-        self.rooms = store.rooms
-        self.messagesByChat = store.messages
+        // Before 6.0 every account shared one file; hand it to the account that is signed in now
+        let shared = storeURL.deletingLastPathComponent().appendingPathComponent("pulse_history.json")
+        if shared != storeURL, !FileManager.default.fileExists(atPath: storeURL.path) {
+            try? FileManager.default.moveItem(at: shared, to: storeURL)
+        }
+        let store = (try? Data(contentsOf: storeURL)).flatMap { try? JSONDecoder().decode(PersistedStore.self, from: $0) }
+        rooms = store?.rooms ?? []
+        messagesByChat = store?.messages ?? [:]
+        if store != nil, store?.outbox == nil {
+            // History from before 6.0: "sending" there often meant delivered, so do not send weeks-old messages again
+            for (chatId, list) in messagesByChat where peerUsername(chatId) != nil {
+                messagesByChat[chatId] = list.map { msg in
+                    var copy = msg
+                    if copy.isFromMe && copy.status == .sending { copy.status = .sent }
+                    return copy
+                }
+            }
+        }
+        outbox = store?.outbox ?? []
+        profiles = store?.profiles ?? [:]
+        handledIds = Set(messagesByChat.values.joined().map(\.id))
     }
 
-    private func saveHistory() {
-        let store = PersistedStore(rooms: rooms, messages: messagesByChat)
-        if let data = try? JSONEncoder().encode(store) {
-            try? data.write(to: storeURL, options: .atomic)
+    /// Writes are batched. `now` skips the wait; `done` reports whether the file is on disk.
+    func saveHistory(now: Bool = false, done: ((Bool) -> Void)? = nil) {
+        pendingSave?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            let store = PersistedStore(rooms: self.rooms, messages: self.messagesByChat, outbox: self.outbox, profiles: self.profiles)
+            let url = self.storeURL
+            self.saveQueue.async {
+                var saved = false
+                if let data = try? JSONEncoder().encode(store) {
+                    saved = (try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil
+                }
+                if let done = done { DispatchQueue.main.async { done(saved) } }
+            }
         }
+        if now {
+            pendingSave = nil
+            work.perform()
+        } else {
+            pendingSave = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+        }
+    }
+
+    /// Called after sign-in or a username change.
+    func switchAccount(username: String) {
+        let clean = OnlineRelayManager.clean(username)
+        if clean != myUsername.lowercased() {
+            saveHistory(now: true)
+            saveQueue.sync {}
+            myUsername = clean
+            loadHistory()
+        }
+        onlineRelay.connect(username: clean)
+    }
+
+    func renameAccount(to username: String) {
+        let clean = OnlineRelayManager.clean(username)
+        guard clean != myUsername.lowercased() else { return }
+        saveHistory(now: true)
+        saveQueue.sync {}
+        let old = storeURL
+        myUsername = clean
+        try? FileManager.default.removeItem(at: storeURL)
+        try? FileManager.default.moveItem(at: old, to: storeURL)
+        onlineRelay.connect(username: clean)
+    }
+
+    /// The history file stays on the phone and opens again only for the same account.
+    func signOut() {
+        onlineRelay.disconnect()
+        saveHistory(now: true)
+        saveQueue.sync {}
+        myUsername = ""
+        myName = UIDevice.current.name
+        myBio = ""
+        myColor = ""
+        myAvatarPhotoData = nil
+        rooms = []
+        messagesByChat = [:]
+        outbox = []
+        inFlight = []
+        processing = []
+        handledIds = []
+        profiles = [:]
+        profileLoadedAt = [:]
+        typingUntil = [:]
+        activeChatId = nil
     }
 
     func sendKeyExchange() {
@@ -313,6 +331,7 @@ final class MeshManager: NSObject, ObservableObject {
 
     private func purgeExpiredMessages() {
         let now = Date()
+        for (user, until) in typingUntil where until < now { typingUntil[user] = nil }
         for (chatId, list) in messagesByChat {
             let filtered = list.filter { msg in
                 if let exp = msg.expiresAt {
@@ -322,6 +341,8 @@ final class MeshManager: NSObject, ObservableObject {
             }
             if filtered.count != list.count {
                 messagesByChat[chatId] = filtered
+                refreshPreview(chatId)
+                saveHistory()
             }
         }
     }
@@ -430,7 +451,18 @@ final class MeshManager: NSObject, ObservableObject {
         saveHistory()
     }
 
-    func sendVoice(_ audioData: Data, in chatId: String, ttl: TTLOption? = nil) {
+    func sendVoice(_ clip: VoiceClip, in chatId: String, ttl: TTLOption? = nil, replyTo: ChatMessage? = nil) {
+        let audioData = clip.data
+        if peerUsername(chatId) != nil {
+            var msg = onlineMessage(chatId, text: "Голосовое сообщение", audio: audioData, ttl: ttl)
+            msg.duration = clip.duration
+            msg.waveform = clip.waveform
+            msg.replyToId = replyTo?.id
+            msg.replyText = replyTo?.text
+            appendMessage(msg)
+            transmit(msg)
+            return
+        }
         let activeTTL = (ttl ?? defaultTTL).rawValue
         let msgId = UUID().uuidString
         let expiresAt = activeTTL > 0 ? Date().addingTimeInterval(TimeInterval(activeTTL)) : nil
@@ -450,29 +482,6 @@ final class MeshManager: NSObject, ObservableObject {
             expiresAt: expiresAt
         )
         appendMessage(msg)
-
-        if chatId.hasPrefix("online_") {
-            let targetUser = String(chatId.dropFirst("online_".count))
-            let sendEncVoice: () -> Void = {
-                if self.crypto.hasECDHKey(for: targetUser),
-                   let cipher = self.crypto.encrypt(audioData, peerId: targetUser, passphrase: "") {
-                    self.onlineRelay.sendMessage(id: msgId, toUsername: targetUser, text: "E2E_VOICE:" + cipher.base64EncodedString())
-                } else if let cipher = self.crypto.encrypt(audioData, peerId: nil, passphrase: "") {
-                    self.onlineRelay.sendMessage(id: msgId, toUsername: targetUser, text: "E2E_VOICE:" + cipher.base64EncodedString())
-                }
-            }
-            if crypto.hasECDHKey(for: targetUser) {
-                sendEncVoice()
-            } else {
-                onlineRelay.fetchUserProfile(username: targetUser) { [weak self] prof in
-                    if let pk = prof?.public_key, !pk.isEmpty {
-                        _ = self?.crypto.deriveSharedKey(peerId: targetUser, remotePublicKeyBase64: pk)
-                    }
-                    sendEncVoice()
-                }
-            }
-            return
-        }
 
         let packet = WirePacket(
             t: "voice",
@@ -495,9 +504,17 @@ final class MeshManager: NSObject, ObservableObject {
 
     // MARK: - Sending Messages
 
-    func sendText(_ text: String, in chatId: String, ttl: TTLOption? = nil) {
+    func sendText(_ text: String, in chatId: String, ttl: TTLOption? = nil, replyTo: ChatMessage? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        if peerUsername(chatId) != nil {
+            var msg = onlineMessage(chatId, text: trimmed, ttl: ttl)
+            msg.replyToId = replyTo?.id
+            msg.replyText = replyTo.map { String($0.text.prefix(120)) }
+            appendMessage(msg)
+            transmit(msg)
+            return
+        }
 
         let activeTTL = (ttl ?? defaultTTL).rawValue
         let msgId = UUID().uuidString
@@ -517,29 +534,6 @@ final class MeshManager: NSObject, ObservableObject {
             expiresAt: expiresAt
         )
         appendMessage(msg)
-
-        if chatId.hasPrefix("online_") {
-            let targetUser = String(chatId.dropFirst("online_".count))
-            let sendEncrypted: () -> Void = {
-                if self.crypto.hasECDHKey(for: targetUser),
-                   let cipher = self.crypto.encrypt(Data(trimmed.utf8), peerId: targetUser, passphrase: "") {
-                    self.onlineRelay.sendMessage(id: msgId, toUsername: targetUser, text: "E2E:" + cipher.base64EncodedString())
-                } else {
-                    self.onlineRelay.sendMessage(id: msgId, toUsername: targetUser, text: trimmed)
-                }
-            }
-            if crypto.hasECDHKey(for: targetUser) {
-                sendEncrypted()
-            } else {
-                onlineRelay.fetchUserProfile(username: targetUser) { [weak self] prof in
-                    if let pk = prof?.public_key, !pk.isEmpty {
-                        _ = self?.crypto.deriveSharedKey(peerId: targetUser, remotePublicKeyBase64: pk)
-                    }
-                    sendEncrypted()
-                }
-            }
-            return
-        }
 
         let packet = WirePacket(
             t: "msg",
@@ -565,7 +559,8 @@ final class MeshManager: NSObject, ObservableObject {
         guard let store = try? JSONDecoder().decode(PersistedStore.self, from: data) else { return }
         self.rooms = store.rooms
         self.messagesByChat = store.messages
-        saveHistory()
+        handledIds.formUnion(store.messages.values.joined().map(\.id))
+        saveHistory(now: true)
     }
 
     func clearAllHistory() {
@@ -625,6 +620,12 @@ final class MeshManager: NSObject, ObservableObject {
 
     func sendPhoto(_ imageData: Data, in chatId: String, ttl: TTLOption? = nil) {
         let compressed = compressImage(imageData, forBLE: false)
+        if peerUsername(chatId) != nil {
+            let msg = onlineMessage(chatId, text: "Фото", image: compressed, ttl: ttl)
+            appendMessage(msg)
+            transmit(msg)
+            return
+        }
         let activeTTL = (ttl ?? defaultTTL).rawValue
         let msgId = UUID().uuidString
         let expiresAt = activeTTL > 0 ? Date().addingTimeInterval(TimeInterval(activeTTL)) : nil
@@ -643,29 +644,6 @@ final class MeshManager: NSObject, ObservableObject {
             expiresAt: expiresAt
         )
         appendMessage(msg)
-
-        if chatId.hasPrefix("online_") {
-            let targetUser = String(chatId.dropFirst("online_".count))
-            let sendEncPhoto: () -> Void = {
-                if self.crypto.hasECDHKey(for: targetUser),
-                   let cipher = self.crypto.encrypt(compressed, peerId: targetUser, passphrase: "") {
-                    self.onlineRelay.sendMessage(id: msgId, toUsername: targetUser, text: "E2E_PHOTO:" + cipher.base64EncodedString())
-                } else if let cipher = self.crypto.encrypt(compressed, peerId: nil, passphrase: "") {
-                    self.onlineRelay.sendMessage(id: msgId, toUsername: targetUser, text: "E2E_PHOTO:" + cipher.base64EncodedString())
-                }
-            }
-            if crypto.hasECDHKey(for: targetUser) {
-                sendEncPhoto()
-            } else {
-                onlineRelay.fetchUserProfile(username: targetUser) { [weak self] prof in
-                    if let pk = prof?.public_key, !pk.isEmpty {
-                        _ = self?.crypto.deriveSharedKey(peerId: targetUser, remotePublicKeyBase64: pk)
-                    }
-                    sendEncPhoto()
-                }
-            }
-            return
-        }
 
         let packet = WirePacket(
             t: "photo",
@@ -842,7 +820,12 @@ final class MeshManager: NSObject, ObservableObject {
         }
     }
 
-    private func appendMessage(_ msg: ChatMessage) {
+    func refreshPreview(_ chatId: String) {
+        guard let i = rooms.firstIndex(where: { $0.id == chatId }) else { return }
+        rooms[i].lastMessageText = messagesByChat[chatId]?.last?.text ?? "Нет сообщений"
+    }
+
+    func appendMessage(_ msg: ChatMessage) {
         var list = messagesByChat[msg.chatId] ?? []
         if !list.contains(where: { $0.id == msg.id }) {
             list.append(msg)
@@ -859,6 +842,7 @@ final class MeshManager: NSObject, ObservableObject {
         for key in messagesByChat.keys {
             if let idx = messagesByChat[key]?.firstIndex(where: { $0.id == messageId }) {
                 messagesByChat[key]?[idx].status = .delivered
+                saveHistory()
             }
         }
     }

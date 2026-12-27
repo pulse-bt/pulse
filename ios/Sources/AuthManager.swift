@@ -144,8 +144,11 @@ final class AuthManager: ObservableObject {
         }.resume()
     }
 
-    func syncProfile(username: String, displayName: String, bio: String, avatar: String, avatarPhotoBase64: String? = nil, onTokenUpdated: ((String) -> Void)? = nil) {
-        guard let tok = token else { return }
+    func syncProfile(username: String, displayName: String, bio: String, avatar: String, avatarPhotoBase64: String? = nil, color: String, completion: @escaping (String?) -> Void) {
+        guard let tok = token else {
+            completion("Войдите в аккаунт")
+            return
+        }
         var req = URLRequest(url: URL(string: "\(baseURL)/api/profile")!)
         req.httpMethod = "PUT"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -154,27 +157,26 @@ final class AuthManager: ObservableObject {
             "username": username,
             "display_name": displayName,
             "bio": bio,
-            "avatar": avatar
+            "avatar": avatar,
+            "color": color
         ]
         if let photo = avatarPhotoBase64 {
             payload["avatar_photo"] = photo
         }
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
-        URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
-            guard let data = data,
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             DispatchQueue.main.async {
-                if let err = json["error"] as? String {
-                    self?.statusMessage = err
-                } else if let newTok = json["token"] as? String {
-                    KeychainHelper.save(newTok, key: "pulse_jwt")
-                    onTokenUpdated?(newTok)
-                }
+                guard let json = json else { return completion("Нет связи с сервером") }
+                if let err = json["error"] as? String { return completion(err) }
+                if let newTok = json["token"] as? String { KeychainHelper.save(newTok, key: "pulse_jwt") }
+                completion(nil)
             }
         }.resume()
     }
 
-    /// Zero-Knowledge encrypted backup: encrypts history on device with AES-256-GCM derived from user's password
+    /// Encrypted on the device with a key made from the password. The server sees the password at sign-in,
+    /// so this protects against a database leak, not against the server itself.
     func uploadEncryptedBackup(historyData: Data) {
         guard let tok = token, let secret = KeychainHelper.load(key: "pulse_backup_secret") else {
             statusMessage = "Войдите в аккаунт для облачного бэкапа"

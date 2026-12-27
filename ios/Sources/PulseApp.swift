@@ -6,6 +6,7 @@ struct PulseApp: App {
     @StateObject private var mesh = MeshManager()
     @StateObject private var updater = UpdateChecker()
     @StateObject private var auth = AuthManager()
+    @AppStorage("pulse_theme") private var theme = "system"
 
     var body: some Scene {
         WindowGroup {
@@ -19,12 +20,21 @@ struct PulseApp: App {
             .environmentObject(mesh)
             .environmentObject(updater)
             .environmentObject(auth)
+            .preferredColorScheme(theme == "light" ? .light : theme == "dark" ? .dark : nil)
             .onAppear {
                 updater.checkSilently()
+                mesh.onlineRelay.onSessionEnded = {
+                    mesh.signOut()
+                    auth.logout()
+                    auth.statusMessage = "Сессия закончилась, войди снова"
+                }
             }
             .onChange(of: scenePhase) { phase in
-                if phase == .active && !mesh.myUsername.isEmpty {
-                    mesh.onlineRelay.reconnectAndPull()
+                if phase == .active {
+                    mesh.onlineRelay.reconnectIfNeeded()
+                    if let chat = mesh.activeChatId { mesh.markRead(chat) }
+                } else if phase == .background {
+                    mesh.saveHistory(now: true)
                 }
             }
             .alert(
