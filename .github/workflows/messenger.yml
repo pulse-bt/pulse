@@ -1,8 +1,9 @@
-name: Build Pulse (iOS IPA & Android APK)
+name: Messenger
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main ]
+    paths: [ "messenger/ios/**", "messenger/android/**", ".github/workflows/messenger.yml" ]
   workflow_dispatch:
 
 jobs:
@@ -19,11 +20,11 @@ jobs:
         run: brew install xcodegen
 
       - name: Generate Xcode project
-        working-directory: ios
+        working-directory: messenger/ios
         run: xcodegen generate
 
       - name: Build unsigned iOS app
-        working-directory: ios
+        working-directory: messenger/ios
         run: |
           xcodebuild \
             -project Pulse.xcodeproj \
@@ -37,7 +38,7 @@ jobs:
             build
 
       - name: Package unsigned IPA
-        working-directory: ios
+        working-directory: messenger/ios
         run: |
           mkdir -p Payload
           cp -r build/Build/Products/Release-iphoneos/Pulse.app Payload/
@@ -47,7 +48,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Pulse-iOS-unsigned-ipa
-          path: ios/Pulse-unsigned.ipa
+          path: messenger/ios/Pulse-unsigned.ipa
 
   build-android:
     runs-on: ubuntu-latest
@@ -67,11 +68,11 @@ jobs:
           gradle-version: 8.7
 
       - name: Build Debug APK
-        working-directory: android
+        working-directory: messenger/android
         run: gradle assembleDebug
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: Pulse-Android-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: messenger/android/app/build/outputs/apk/debug/app-debug.apk

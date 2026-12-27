@@ -1,0 +1,60 @@
+name: PulseStore
+options:
+  bundleIdPrefix: com.pulsebt
+  deploymentTarget:
+    iOS: "16.0"
+packages:
+  OpenSSL:
+    url: https://github.com/krzyzanowskim/OpenSSL.git
+    exactVersion: 3.6.5000
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    DEVELOPMENT_TEAM: ""
+targets:
+  PulseStore:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Signer
+      - path: Vendor/zsign/src
+        compilerFlags: ["-w"]
+    dependencies:
+      - package: OpenSSL
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.pulsebt.store
+        PRODUCT_NAME: PulseStore
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_FILE: Sources/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: Signer/Signer.h
+        CLANG_CXX_LANGUAGE_STANDARD: c++17
+        GCC_C_LANGUAGE_STANDARD: gnu11
+        HEADER_SEARCH_PATHS:
+          - $(SRCROOT)/Vendor/zsign/src
+          - $(SRCROOT)/Vendor/zsign/src/common
+          - $(SRCROOT)/Vendor/zsign/src/third-party/zlib
+  PulseStoreTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+        excludes: ["make-fixtures.sh", "Fixtures"]
+      - path: Tests/Fixtures
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - target: PulseStore
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+schemes:
+  PulseStore:
+    build:
+      targets:
+        PulseStore: all
+        PulseStoreTests: [test]
+    test:
+      targets: [PulseStoreTests]

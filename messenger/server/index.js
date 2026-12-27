@@ -280,7 +280,29 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && url.pathname === "/health") {
-      return sendJson(res, 200, { status: "ok", version: "4.1.1", smtp: !!mailer, online: clients.size });
+      return sendJson(res, 200, { status: "ok", version: "4.2.0", smtp: !!mailer, online: clients.size });
+    }
+
+    // Pulse Store: iOS installs only through a manifest fetched over HTTPS. The app itself is
+    // served by the iPhone to itself, so the address inside is always 127.0.0.1.
+    if (req.method === "GET" && url.pathname === "/store/install.plist") {
+      const q = (name) => url.searchParams.get(name) || "";
+      const port = Number(q("port"));
+      const title = q("title").replace(/[\u0000-\u001f\ufffe\uffff]/g, "").slice(0, 60) || "App";
+      if (!/^\d{4,5}$/.test(q("port")) || port < 1024 || port > 65535 || !/^[0-9a-f-]{36}$/.test(q("token")) ||
+          !/^[A-Za-z0-9.-]{3,155}$/.test(q("id")) || !/^[A-Za-z0-9.-]{1,30}$/.test(q("version"))) {
+        return sendJson(res, 400, { error: "Bad request" });
+      }
+      const xml = title.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+      res.writeHead(200, { "Content-Type": "text/xml; charset=utf-8", "Cache-Control": "no-store" });
+      return res.end(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>items</key><array><dict>
+<key>assets</key><array><dict><key>kind</key><string>software-package</string>
+<key>url</key><string>http://127.0.0.1:${port}/${q("token")}/app.ipa</string></dict></array>
+<key>metadata</key><dict><key>bundle-identifier</key><string>${q("id")}</string>
+<key>bundle-version</key><string>${q("version")}</string><key>kind</key><string>software</string>
+<key>title</key><string>${xml}</string></dict></dict></array></dict></plist>`);
     }
 
     // POST /api/send-code (Yandex / Gmail SMTP 6-digit verification code + 60s rate limit)

@@ -1,0 +1,81 @@
+import XCTest
+@testable import PulseStore
+
+final class StoreTests: XCTestCase {
+    private func fixture(_ name: String) throws -> Data {
+        try Data(contentsOf: Bundle(for: Self.self).bundleURL.appendingPathComponent("Fixtures/" + name))
+    }
+    private func certificate(_ p12: String = "modern.p12", _ profile: String = "wildcard.mobileprovision") throws -> Certificate {
+        try Certificate.open(p12: fixture(p12), password: "test", profile: fixture(profile))
+    }
+
+    func testCertificates() throws {
+        for p12 in ["modern.p12", "legacy.p12"] {
+            let c = try certificate(p12)
+            XCTAssertEqual(c.team, "TESTTEAM01"); XCTAssertEqual(c.appID, "*"); XCTAssertEqual(c.state, .works); XCTAssertFalse(c.push)
+            XCTAssertNil(c.coversThisPhone)
+            XCTAssertThrowsError(try Certificate.open(p12: fixture(p12), password: "bad", profile: fixture("wildcard.mobileprovision")))
+        }
+        XCTAssertThrowsError(try Certificate.open(p12: Data("x".utf8), password: "", profile: fixture("wildcard.mobileprovision")))
+        XCTAssertThrowsError(try Certificate.open(p12: fixture("modern.p12"), password: "test", profile: Data("x".utf8)))
+    }
+
+    func testIdentifiers() throws {
+        let any = try certificate(), one = try certificate("modern.p12", "explicit.mobileprovision")
+        XCTAssertEqual(try Signer.bundleID(original: Signer.pulseID, wanted: "com.a.b", certificate: any), "com.a.b")
+        XCTAssertEqual(try Signer.bundleID(original: Signer.pulseID, wanted: "com.a.b", certificate: one), Signer.pulseID)
+        XCTAssertThrowsError(try Signer.bundleID(original: "com.other", wanted: nil, certificate: one))
+        XCTAssertThrowsError(try Signer.bundleID(original: Bundle.main.bundleIdentifier!, wanted: nil, certificate: any))
+    }
+
+    func testCatalog() throws {
+        let json = """
+        [{"tag_name":"v6.0.0","draft":false,"prerelease":false,"body":"a","assets":[{"name":"a.apk","size":1,"browser_download_url":"https://x.y/a.apk"},{"name":"P.ipa","size":5,"digest":"sha256:ab","browser_download_url":"https://x.y/P.ipa"}]},
+         {"tag_name":"v6.10.0","draft":false,"prerelease":false,"body":null,"assets":[{"name":"P.ipa","size":5,"digest":null,"browser_download_url":"https://x.y/P.ipa"}]},
+         {"tag_name":"v7.0.0","draft":false,"prerelease":true,"body":null,"assets":[]}]
+        """
+        XCTAssertEqual(Release.parse(Data(json.utf8)).map(\.version), ["6.10.0", "6.0.0"])
+        XCTAssertEqual(Source.parse(" https://github.com/a/b-c/releases ")?.repo, "a/b-c")
+        XCTAssertNil(Source.parse("https://github.com/a/..")); XCTAssertNil(Source.parse("hello"))
+    }
+
+    /// Signs the released Pulse and hands it over the way iOS would fetch it
+    func testSignAndServe() async throws {
+        let ipa = FileManager.default.temporaryDirectory.appendingPathComponent("pulse.ipa")
+        try? fixture("Pulse.ipa").write(to: ipa)
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("out/signed.ipa")
+        let app = try Signer.sign(ipa: ipa, certificate: certificate("legacy.p12"), wantedID: "com.test.pulse", output: out)
+        XCTAssertEqual(app.bundleID, "com.test.pulse"); XCTAssertEqual(app.title, "Pulse"); XCTAssertEqual(app.version, "6.0.0")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: out.path + ".key"))
+        XCTAssertThrowsError(try Signer.sign(ipa: Bundle(for: Self.self).bundleURL.appendingPathComponent("Fixtures/ca.pem"), certificate: certificate(), wantedID: nil, output: out))
+
+        let whole = try Data(contentsOf: out)
+        let server = try LocalServer(file: out)
+        let finished = expectation(description: "handed over")
+        finished.assertForOverFulfill = false
+        server.onProgress = { if $0 == 1 { finished.fulfill() } }
+        let port = try await server.start()
+        let base = "http://127.0.0.1:\(port)/"
+        let (got, _) = try await URLSession.shared.data(from: URL(string: base + server.token + "/app.ipa")!)
+        XCTAssertEqual(got, whole)
+        var part = URLRequest(url: URL(string: base + server.token + "/app.ipa")!)
+        part.setValue("bytes=10-19", forHTTPHeaderField: "Range")
+        let (piece, answer) = try await URLSession.shared.data(for: part)
+        XCTAssertEqual(piece, whole[10..<20]); XCTAssertEqual((answer as? HTTPURLResponse)?.statusCode, 206)
+        let (_, wrong) = try await URLSession.shared.data(from: URL(string: base + "guess/app.ipa")!)
+        XCTAssertEqual((wrong as? HTTPURLResponse)?.statusCode, 404)
+        await fulfillment(of: [finished], timeout: 5)
+        server.stop()
+        // Picked up by the workflow for a check with Apple's own codesign
+        try? FileManager.default.removeItem(atPath: "/tmp/store-signed.ipa")
+        try? whole.write(to: URL(fileURLWithPath: "/tmp/store-signed.ipa"))
+    }
+
+    @MainActor func testVault() throws {
+        let vault = Vault(), c = try certificate()
+        try vault.add(c)
+        XCTAssertEqual(Vault().active, c)
+        try vault.remove(c)
+        XCTAssertFalse(Vault().all.contains(c))
+    }
+}

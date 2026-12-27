@@ -1,0 +1,2 @@
+zsign v1.1.3 (9299685bab7ef99827e06e5dfda93af747386590), https://github.com/zhlynn/zsign, MIT.
+Files are unmodified. Left out: command line, metadata, certcheck, timer, log.cpp (replaced by Signer/Signer.cpp), unused minizip parts.

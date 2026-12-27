@@ -1,0 +1,247 @@
+import SwiftUI
+
+struct AppIcon: View {
+    let source: Source
+    var size: CGFloat = 104
+    @Environment(\.brand) private var brand
+    var body: some View {
+        RoundedRectangle(cornerRadius: size * 0.23, style: .continuous).fill(brand.fill)
+            .frame(width: size, height: size)
+            .overlay {
+                if source.isPulse {
+                    Image(systemName: "waveform.path.ecg").font(.system(size: size * 0.46, weight: .medium)).foregroundColor(.white)
+                } else {
+                    Text(source.title.prefix(1).uppercased()).font(.system(size: size * 0.46, weight: .semibold)).foregroundColor(.white)
+                }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// One app: Pulse on the main screen, apps from added sources in a sheet
+struct AppsView: View {
+    let source: Source
+    @Binding var panel: Panels?
+    @EnvironmentObject private var vault: Vault
+    @EnvironmentObject private var catalog: Catalog
+    @EnvironmentObject private var installer: Installer
+    @Environment(\.openURL) private var openURL
+    @State private var allNotes = false
+    @State private var warnTeam = false
+
+    private var release: Release? { catalog.latest(source) }
+    private var installed: String? { installer.installedVersion(source) }
+
+    var body: some View {
+        certificateNotice
+        VStack(spacing: 5) {
+            AppIcon(source: source).padding(.bottom, 10)
+            Text(source.title).font(.title.weight(.bold))
+            Text(source.isPulse ? "Мессенджер для своих" : source.repo).foregroundColor(.quiet)
+            Text(versionLine).font(.subheadline).foregroundColor(.quiet)
+        }
+        .multilineTextAlignment(.center)
+        VStack(spacing: 10) { button }
+            .alert("Чаты пропадут", isPresented: $warnTeam) {
+                Button("Всё равно", role: .destructive) { start() }
+                Button("Отмена", role: .cancel) {}
+            } message: {
+                Text("Этот сертификат от другой команды разработчика. iPhone не обновит \(source.title), пока ты не удалишь старую версию вместе с данными.")
+            }
+        if let release, !release.notes.isEmpty { notes(release) }
+        if source.isPulse {
+            Panel(title: "Ещё") {
+                let older = max(0, (catalog.releases[source.id]?.count ?? 0) - 1)
+                if older > 0 {
+                    Button { panel = .versions } label: { Row(icon: "clock.arrow.circlepath", title: "Прошлые версии") { Next(value: "\(older)") } }
+                }
+                Button { panel = .ownFile } label: { Row(icon: "doc", title: "Свой IPA", note: "Подписать файл с телефона") { Next() } }
+                Button { panel = .sources } label: { Row(icon: "link", title: "Источники", note: "Откуда берутся приложения") { Next(value: "\(catalog.sources.count)") } }
+            }.buttonStyle(.plain)
+        }
+    }
+
+    @ViewBuilder private var certificateNotice: some View {
+        switch vault.active?.state {
+        case nil: Notice(title: "Нужен сертификат", text: "Без него iPhone не разрешит установку. Добавить нужно один раз.", color: .caution)
+        case .revoked: Notice(title: "Сертификат отозван", text: "Приложения с ним могут перестать открываться. Чаты сохранятся, только если новый сертификат от той же команды.", color: .danger)
+        case .expired: Notice(title: "Сертификат закончился", text: "Приложения с ним больше не открываются. Добавь новый.", color: .danger)
+        case .soon: Notice(title: "Дней до конца сертификата: \(max(0, vault.active?.daysLeft ?? 0))", text: "Замени его заранее, чтобы приложения не перестали открываться.", color: .caution)
+        case .works: EmptyView()
+        }
+    }
+
+    private var versionLine: String {
+        guard let release else { return catalog.failed.contains(source.id) ? "Не получилось узнать версию" : "Узнаём версию…" }
+        guard let installed else { return "Версия \(release.version), \(release.sizeText)" }
+        return Release.isNewer(release.version, than: installed) ? "Стоит \(installed), вышла \(release.version)" : "Стоит последняя версия, \(installed)"
+    }
+
+    @ViewBuilder private var button: some View {
+        if installer.target == source.id, let phase = installer.phase {
+            InstallProgress(phase: phase)
+        } else if vault.active?.usable != true {
+            BigButton(title: vault.active == nil ? "Добавить сертификат" : "Заменить сертификат") { panel = .add }
+        } else if let release {
+            if let installed, !Release.isNewer(release.version, than: installed) {
+                if source.isPulse {
+                    BigButton(title: "Открыть", soft: true) { openURL(URL(string: Signer.pulseScheme + "://")!) }
+                }
+                BigButton(title: "Установить ещё раз", soft: true, action: tap)
+            } else {
+                BigButton(title: installed == nil ? "Установить" : "Обновить до \(release.version)", action: tap)
+            }
+        } else {
+            BigButton(title: catalog.failed.contains(source.id) ? "Попробовать ещё раз" : "Загружаем…") {
+                Task { try? await catalog.load(source) }
+            }.disabled(!catalog.failed.contains(source.id))
+        }
+    }
+
+    private func tap() {
+        if let certificate = vault.active, installer.teamChanged(source, certificate) { warnTeam = true } else { start() }
+    }
+    private func start() {
+        if let release { installer.install(source, release, catalog: catalog, vault: vault) }
+    }
+
+    private func notes(_ release: Release) -> some View {
+        let lines = release.notes.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Что нового в \(release.version)").font(.subheadline.weight(.semibold)).foregroundColor(.quiet).accessibilityAddTraits(.isHeader)
+            ForEach(Array(lines.prefix(allNotes ? 200 : 5).enumerated()), id: \.offset) { _, line in
+                let bullet = line.hasPrefix("- ") || line.hasPrefix("* ")
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if bullet { Text("•").accessibilityHidden(true) }
+                    Text((try? AttributedString(markdown: bullet ? String(line.dropFirst(2)) : line.trimmingCharacters(in: CharacterSet(charactersIn: "# ")))) ?? AttributedString(line))
+                }
+            }
+            if lines.count > 5 {
+                Button(allNotes ? "Свернуть" : "Показать всё") { allNotes.toggle() }.frame(minHeight: 44)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 6)
+    }
+}
+
+struct InstallProgress: View {
+    let phase: Installer.Phase
+    @EnvironmentObject private var installer: Installer
+    var body: some View {
+        switch phase {
+        case .working(let text, let value):
+            BigButton(title: text, progress: value) {}
+            BigButton(title: "Отмена", soft: true) { installer.cancel() }
+        case .asking:
+            BigButton(title: "Спросить ещё раз") { installer.askAgain() }
+            BigButton(title: "Отмена", soft: true) { installer.cancel() }
+            Text("Нажми «Установить» в вопросе от iPhone и не закрывай Pulse Store, пока не закончится.").font(.footnote).foregroundColor(.quiet).multilineTextAlignment(.center)
+        case .finishing:
+            BigButton(title: "iPhone заканчивает установку…", progress: 1) {}
+            Text("Значок появится на экране «Домой».").font(.footnote).foregroundColor(.quiet)
+        }
+    }
+}
+
+struct VersionsView: View {
+    let source: Source
+    @EnvironmentObject private var catalog: Catalog
+    @EnvironmentObject private var installer: Installer
+    @EnvironmentObject private var vault: Vault
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.brand) private var brand
+    var body: some View {
+        Sheet(title: "Прошлые версии", note: "Чтобы вернуться назад, Pulse сначала придётся удалить, и чаты на телефоне пропадут.") {
+            Panel {
+                ForEach((catalog.releases[source.id] ?? []).dropFirst()) { release in
+                    Button {
+                        installer.install(source, release, catalog: catalog, vault: vault)
+                        dismiss()
+                    } label: {
+                        Row(icon: "tag", title: "\(source.title) \(release.version)", note: release.sizeText) { Text("Установить").foregroundColor(brand.text) }
+                    }.disabled(vault.active?.usable != true || installer.phase != nil)
+                }
+            }.buttonStyle(.plain)
+            if vault.active?.usable != true { Text("Сначала добавь рабочий сертификат.").font(.subheadline).foregroundColor(.quiet) }
+            BigButton(title: "Закрыть", soft: true) { dismiss() }
+        }
+    }
+}
+
+struct SourcesView: View {
+    @EnvironmentObject private var catalog: Catalog
+    @Environment(\.dismiss) private var dismiss
+    @State private var link = ""
+    @State private var busy = false
+    @State private var problem: String?
+    @State private var opened: Source?
+
+    var body: some View {
+        Sheet(title: "Источники", note: "Чужой источник может раздавать что угодно. Добавляй только те, которым доверяешь.") {
+            Panel {
+                ForEach(catalog.sources) { source in
+                    if source.isPulse {
+                        Row(icon: "checkmark.seal", title: "Pulse", note: "Официальный")
+                    } else {
+                        HStack(spacing: 0) {
+                            Button { opened = source } label: { Row(icon: "link", title: source.title, note: source.repo) { Next(value: catalog.latest(source)?.version ?? "") } }
+                            Button { catalog.remove(source) } label: { Image(systemName: "trash").foregroundColor(.danger).frame(width: 48, height: 48) }
+                                .accessibilityLabel("Удалить \(source.title)")
+                        }
+                    }
+                }
+            }.buttonStyle(.plain)
+            TextField("github.com/автор/приложение", text: $link)
+                .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                .padding(.horizontal, 18).frame(minHeight: 56)
+                .background(Color.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            if let problem { Text(problem).font(.subheadline).foregroundColor(.danger) }
+            BigButton(title: busy ? "Проверяем…" : "Добавить по ссылке") {
+                busy = true; problem = nil
+                Task {
+                    do { try await catalog.add(link); link = "" } catch { problem = error.localizedDescription }
+                    busy = false
+                }
+            }.disabled(link.isEmpty || busy)
+            BigButton(title: "Закрыть", soft: true) { dismiss() }
+        }
+        .sheet(item: $opened) { SourceAppView(source: $0) }
+    }
+}
+
+private struct SourceAppView: View {
+    let source: Source
+    @EnvironmentObject private var installer: Installer
+    @State private var panel: Panels?
+    var body: some View {
+        Sheet(title: "Приложение") {
+            VStack(spacing: 24) { AppsView(source: source, panel: $panel) }
+            if let problem = installer.problem { Text(problem).font(.subheadline).foregroundColor(.danger) }
+        }
+        .sheet(item: $panel) { _ in AddCertificateView() }
+    }
+}
+
+struct OwnFileView: View {
+    @EnvironmentObject private var installer: Installer
+    @EnvironmentObject private var vault: Vault
+    @Environment(\.dismiss) private var dismiss
+    @State private var picking = false
+    var body: some View {
+        Sheet(title: "Свой IPA", note: "Pulse Store подпишет файл твоим сертификатом. Виджеты и приложение для часов не ставятся: им нужны отдельные разрешения.") {
+            if installer.target == "file", let phase = installer.phase {
+                VStack(spacing: 10) { InstallProgress(phase: phase) }
+            } else {
+                BigButton(title: "Выбрать файл .ipa") { picking = true }
+                    .disabled(vault.active?.usable != true || installer.phase != nil)
+                if vault.active?.usable != true { Text("Сначала добавь рабочий сертификат.").font(.subheadline).foregroundColor(.quiet) }
+            }
+            if let problem = installer.problem { Text(problem).font(.subheadline).foregroundColor(.danger) }
+            BigButton(title: "Закрыть", soft: true) { dismiss() }
+        }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.item]) { result in
+            if case .success(let url) = result { installer.installFile(url, vault: vault) }
+        }
+    }
+}

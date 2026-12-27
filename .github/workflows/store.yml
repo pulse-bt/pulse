@@ -1,0 +1,73 @@
+name: Store
+
+on:
+  push:
+    branches: [ main ]
+    paths: [ "store/**", ".github/workflows/store.yml" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: store/ios
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare
+        run: |
+          xcodebuild -version
+          brew install xcodegen openssl@3
+          OPENSSL="$(brew --prefix openssl@3)/bin/openssl" bash Tests/make-fixtures.sh
+          xcodegen generate
+
+      - name: Build unsigned IPA
+        run: |
+          set -o pipefail
+          xcodebuild -project PulseStore.xcodeproj -scheme PulseStore -configuration Release -sdk iphoneos \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build \
+            | grep -E "error:|warning: .*Sources/|\*\* |fatal" || { echo "build failed"; exit 1; }
+          mkdir -p Payload && cp -r build/Build/Products/Release-iphoneos/PulseStore.app Payload/
+          zip -qr PulseStore-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PulseStore-unsigned-ipa
+          path: store/ios/PulseStore-unsigned.ipa
+
+      - name: Test in the simulator
+        run: |
+          set -o pipefail
+          ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')][-1])")
+          echo "SIM=$ID" >> "$GITHUB_ENV"
+          xcodebuild -project PulseStore.xcodeproj -scheme PulseStore -destination "id=$ID" -derivedDataPath build-sim \
+            CODE_SIGN_IDENTITY="-" test | grep -E "error:|Test Case|Executed|\*\* |fatal"
+
+      - name: Check the signed Pulse with Apple's codesign
+        run: |
+          mkdir signed && cd signed && unzip -q /tmp/store-signed.ipa
+          codesign -d --entitlements - --verbose=2 Payload/Pulse.app
+          # The test certificate is trusted by nobody; anything except that complaint is a broken signature
+          OUT=$(codesign --verify --deep --strict --verbose=2 Payload/Pulse.app 2>&1 || true); echo "$OUT"
+          ! echo "$OUT" | grep -Ei "sealed resource|modified|invalid signature|not signed|malformed|missing"
+
+      - name: Screenshots
+        run: |
+          xcrun simctl boot "$SIM" || true; xcrun simctl bootstatus "$SIM"
+          xcrun simctl install "$SIM" build-sim/Build/Products/Debug-iphonesimulator/PulseStore.app
+          mkdir shots
+          shot() { NAME=$1; shift; xcrun simctl terminate "$SIM" com.pulsebt.store || true
+            xcrun simctl launch "$SIM" com.pulsebt.store "$@"; sleep 6; xcrun simctl io "$SIM" screenshot "shots/$NAME.png"; }
+          shot apps -theme light; shot certificates -shotTab certificates -theme light
+          shot settings -shotTab settings -theme dark; shot add -shotPanel add -theme light; shot sources -shotPanel sources -theme dark
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: store/ios/shots
