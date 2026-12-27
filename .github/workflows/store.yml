@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  ipa:
     runs-on: macos-26
     timeout-minutes: 45
     defaults:
@@ -22,8 +22,8 @@ jobs:
       - name: Prepare
         run: |
           xcodebuild -version
-          brew install xcodegen openssl@3
-          OPENSSL="$(brew --prefix openssl@3)/bin/openssl" bash Tests/make-fixtures.sh
+          brew install xcodegen
+          mkdir -p Tests/Fixtures
           xcodegen generate
 
       - name: Build unsigned IPA
@@ -39,6 +39,21 @@ jobs:
         with:
           name: PulseStore-unsigned-ipa
           path: store/ios/PulseStore-unsigned.ipa
+
+  test:
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: store/ios
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare
+        run: |
+          brew install xcodegen openssl@3
+          OPENSSL="$(brew --prefix openssl@3)/bin/openssl" bash Tests/make-fixtures.sh
+          xcodegen generate
 
       - name: Test in the simulator
         run: |
