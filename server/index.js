@@ -14,10 +14,11 @@ const failures = new Map(); // key -> { count, resetAt }
 const MAX_BODY = 15 * 1024 * 1024;
 const OWNER = "pulse_creator";
 
-// Counts failed attempts; behind a reverse proxy set TRUST_PROXY=1
+// Counts failed attempts. TRUST_PROXY is the address of our own reverse proxy: only it may name the real client
 function clientIp(req) {
-  const fwd = process.env.TRUST_PROXY === "1" && String(req.headers["x-forwarded-for"] || "").split(",").pop().trim();
-  return fwd || req.socket.remoteAddress || "unknown";
+  const peer = String(req.socket.remoteAddress || "unknown").replace(/^::ffff:/, "");
+  const viaProxy = !!process.env.TRUST_PROXY && peer === process.env.TRUST_PROXY;
+  return (viaProxy && String(req.headers["x-forwarded-for"] || "").split(",").pop().trim()) || peer;
 }
 function isBlocked(key, max) {
   const f = failures.get(key);
@@ -279,7 +280,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && url.pathname === "/health") {
-      return sendJson(res, 200, { status: "ok", version: "4.1.0", smtp: !!mailer, online: clients.size });
+      return sendJson(res, 200, { status: "ok", version: "4.1.1", smtp: !!mailer, online: clients.size });
     }
 
     // POST /api/send-code (Yandex / Gmail SMTP 6-digit verification code + 60s rate limit)

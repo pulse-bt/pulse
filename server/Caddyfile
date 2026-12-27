@@ -1,0 +1,3 @@
+pulsebt-chat.duckdns.org {
+	reverse_proxy pulse-server:8080
+}
