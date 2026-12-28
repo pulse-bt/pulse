@@ -84,6 +84,7 @@ struct ChatRoom: Identifiable, Hashable, Codable {
     var admins: [String]? = nil  // online groups; memberIds holds the usernames
     var left: Bool? = nil
     var pinnedId: String? = nil  // a message
+    var archived: Bool? = nil
 }
 
 extension ChatMessage {

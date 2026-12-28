@@ -361,6 +361,10 @@ class ChatTest {
         Thread.sleep(1_000)
         shot("renamed")
 
+        // The archive: a new message brings a chat back, a muted one stays there
+        main { store.setMuted("echobot2", false); store.archive("echobot2", true); store.sendText("echobot2", "из архива", 0, null) }
+        wait("чат вернулся из архива") { store.room("echobot2")?.archived == false }
+
         // Nothing can be written to a blocked person
         main { store.setBlocked("echobot2", true) }
         show("echobot2")

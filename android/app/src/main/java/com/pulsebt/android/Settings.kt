@@ -61,12 +61,13 @@ object Pref {
     const val CALM = "calm"
     const val LOCK = "lock"
     const val CIRCLE = "record_circle"
+    const val PREVIEW = "note_text"
 
     fun start(context: Context) { app = context }
 
     fun on(key: String): Boolean {
         turn
-        return prefs.getBoolean(key, key == CALLS || key == LOW)
+        return prefs.getBoolean(key, key == CALLS || key == LOW || key == PREVIEW)
     }
 
     fun set(key: String, on: Boolean) {
@@ -77,6 +78,11 @@ object Pref {
     var who: String
         get() { turn; return prefs.getString("calls_who", "chats")!! }
         set(value) { prefs.edit().putString("calls_who", value).apply(); turn++ }
+
+    /** Letters of the messages, in sp */
+    var letters: String
+        get() { turn; return prefs.getString("letters", "16")!! }
+        set(value) { prefs.edit().putString("letters", value).apply(); turn++ }
 
     /** Also when animations are off in the settings of the phone */
     val calm: Boolean get() = on(CALM) || Settings.Global.getFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
@@ -195,11 +201,14 @@ private fun Main(store: ChatStore, theme: String, version: String, onTheme: (Str
         Section("Вид")
         CardGroup {
             ChoiceRow("Тема", Icons.Outlined.DarkMode, theme, listOf("system" to "Системная", "light" to "Светлая", "dark" to "Тёмная"), onTheme)
+            ChoiceRow("Размер текста", Icons.Outlined.FormatSize, Pref.letters, listOf("14" to "Мелкий", "16" to "Обычный", "18" to "Крупный", "21" to "Очень крупный")) { Pref.letters = it }
             CardRow("Фон чатов", Icons.Outlined.Wallpaper, onClick = { walls = true }) { Arrow() }
             SwitchRow("Меньше движения", Icons.Outlined.Air, Pref.on(Pref.CALM), "Анимации почти выключатся") { Pref.set(Pref.CALM, it) }
         }
         Section("Уведомления")
-        CardGroup { SwitchRow("Звук", Icons.Outlined.Notifications, store.my.sound.value, moving = { Turning("bell", !store.my.sound.value, null, soft.ink) }) { store.my.changeSound(it) } }
+        CardGroup { SwitchRow("Звук", Icons.Outlined.Notifications, store.my.sound.value, moving = { Turning("bell", !store.my.sound.value, null, soft.ink) }) { store.my.changeSound(it) }
+            SwitchRow("Текст в уведомлениях", Icons.Outlined.Visibility, Pref.on(Pref.PREVIEW), "Без него видно только имя") { Pref.set(Pref.PREVIEW, it) }
+        }
         Section("Безопасность")
         CardGroup {
             SwitchRow("Вход по отпечатку", Icons.Outlined.Fingerprint, Pref.on(Pref.LOCK), if (AppLock.possible(context)) "Или по коду телефона" else "Сначала поставь на телефон код или отпечаток", AppLock.possible(context) && Build.VERSION.SDK_INT >= 28) { on ->

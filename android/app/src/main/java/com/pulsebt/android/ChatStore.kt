@@ -73,7 +73,8 @@ data class OnlineRoom(
     val members: List<String> = emptyList(),
     val admins: List<String> = emptyList(),
     val left: Boolean = false,
-    val pinnedId: String? = null
+    val pinnedId: String? = null,
+    val archived: Boolean = false
 )
 
 /** Edits, reactions and read marks that still have to reach the server. With [chat] the text is made from the message "mid" of that chat when it is sent. */
@@ -385,7 +386,7 @@ class ChatStore(
         val root = try { JSONObject(file().readText()) } catch (_: Exception) { return ensureSaved() }
         root.optJSONArray("rooms")?.objects()?.forEach {
             rooms.add(OnlineRoom(it.optString("user"), it.optLong("updated"), it.optInt("unread"), it.optBoolean("pinned"), it.optString("draft"),
-                it.optString("title"), it.texts("members"), it.texts("admins"), it.optBoolean("left"), it.str("pinnedId")))
+                it.optString("title"), it.texts("members"), it.texts("admins"), it.optBoolean("left"), it.str("pinnedId"), it.optBoolean("archived")))
         }
         root.optJSONObject("messages")?.let { all -> all.keys().forEach { user -> messages[user] = all.getJSONArray(user).objects().map(::messageFrom) } }
         root.optJSONObject("people")?.let { all -> all.keys().forEach { people[it] = RemoteUser(all.getJSONObject(it)) } }
@@ -417,7 +418,7 @@ class ChatStore(
                 val root = JSONObject()
                 root.put("rooms", JSONArray(roomsNow.map {
                     JSONObject().put("user", it.user).put("updated", it.updated).put("unread", it.unread).put("pinned", it.pinned).put("draft", it.draft)
-                        .put("title", it.title).put("members", JSONArray(it.members)).put("admins", JSONArray(it.admins)).put("left", it.left).putOpt("pinnedId", it.pinnedId)
+                        .put("title", it.title).put("members", JSONArray(it.members)).put("admins", JSONArray(it.admins)).put("left", it.left).putOpt("pinnedId", it.pinnedId).put("archived", it.archived)
                 }))
                 root.put("messages", JSONObject().apply { messagesNow.forEach { (user, list) -> put(user, JSONArray(list.map(::messageJson))) } })
                 root.put("people", JSONObject().apply { peopleNow.forEach { (user, p) -> put(user, p.json) } })
@@ -1251,7 +1252,7 @@ class ChatStore(
 
     private fun announce(key: String, group: Boolean, msg: OnlineMessage) {
         if (foreground && active == key) return sendRead(key, listOf(msg))
-        editRoom(key) { it.copy(unread = it.unread + 1) }
+        editRoom(key) { it.copy(unread = it.unread + 1, archived = it.archived && isMuted(key)) }
         val calledMe = group && msg.kind == "text" && Regex("@" + Regex.escape(username) + "(?![a-z0-9_])").containsMatchIn(msg.text.lowercase())
         if (!isMuted(key) || calledMe) notify(key, if (group) "${msg.author} в «${name(key)}»" else name(key), msg.text)
     }
@@ -1287,7 +1288,7 @@ class ChatStore(
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setColor(tone(user).argb)
             .setContentTitle(title)
-            .setContentText(text)
+            .setContentText(if (Pref.on(Pref.PREVIEW)) text else "Новое сообщение")
             .setContentIntent(tap)
             .setAutoCancel(true)
             .build()
@@ -1330,6 +1331,12 @@ class ChatStore(
         Reacted.now(msg.id, "me", next)
         change(msg.id, user, null) { it.copy(reactions = merged(it.reactions, "me", next)) }
         control(user, JSONObject().put("k", "react").put("x", next).put("r", msg.id))
+    }
+
+    /** An archived chat comes back with the next message, unless it is muted */
+    fun archive(user: String, on: Boolean) {
+        editRoom(user) { it.copy(archived = on, pinned = it.pinned && !on) }
+        save()
     }
 
     fun togglePin(user: String) {

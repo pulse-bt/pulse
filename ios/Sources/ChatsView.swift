@@ -65,6 +65,7 @@ struct ChatsView: View {
     @State private var profileUser: RemoteUserProfile?
     @State private var toDelete: ChatRoom?
     @State private var grouping = false
+    @State private var archive = false
     @State private var groups = 0
     @State private var searched = false
     @FocusState private var searchFocused: Bool
@@ -75,9 +76,10 @@ struct ChatsView: View {
             return a == b ? $0.lastMessageDate > $1.lastMessageDate : a
         }
     }
+    private var stored: [ChatRoom] { rooms.filter { $0.archived == true } }
     private var foundRooms: [ChatRoom] {
         let q = OnlineRelayManager.clean(query)
-        return q.isEmpty ? rooms : rooms.filter { room in
+        return q.isEmpty ? rooms.filter { ($0.archived == true) == archive } : rooms.filter { room in
             room.title.lowercased().contains(q)
                 || mesh.peerUsername(room.id).flatMap { mesh.profiles[$0]?.display_name.lowercased().contains(q) } == true
         }
@@ -85,6 +87,19 @@ struct ChatsView: View {
 
     var body: some View {
         List {
+            if !archive, !stored.isEmpty, OnlineRelayManager.clean(query).isEmpty {
+                let unread = stored.reduce(0) { $0 + ($1.unread ?? 0) }
+                Button { withAnimation(.soft(0.25)) { archive = true } } label: {
+                    HStack(spacing: 28) {
+                        Image(systemName: "archivebox").font(.system(size: 20)).foregroundColor(.quiet).frame(width: 28)
+                        Text("Архив").font(.system(size: 16)).foregroundColor(.ink)
+                        Spacer()
+                        Text("\(unread > 0 ? unread : stored.count)").font(.system(size: 13)).foregroundColor(.quiet)
+                    }
+                    .padding(.horizontal, 32).frame(minHeight: 48).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).plainRow()
+            }
             ForEach(foundRooms) { room in
                 Button { path = [room.id] } label: { ChatRow(room: room) }
                     .buttonStyle(.plain)
@@ -104,6 +119,10 @@ struct ChatsView: View {
                             Button { mesh.setMuted(!mesh.isMuted(user), user) } label: {
                                 Label(mesh.isMuted(user) ? "Включить звук" : "Без звука", systemImage: mesh.isMuted(user) ? "bell" : "bell.slash")
                             }
+                        }
+                        if (room.unread ?? 0) > 0 { Button { mesh.markRead(room.id) } label: { Label("Прочитано", systemImage: "checkmark.message") } }
+                        if room.id != MeshManager.savedId {
+                            Button { putAway(room) } label: { Label(room.archived == true ? "Вернуть из архива" : "В архив", systemImage: "archivebox") }
                         }
                         deleteButton(room)
                     }
@@ -180,7 +199,11 @@ struct ChatsView: View {
                 Button(action: closeSearch) { GlassMotion(name: "search", play: .turn(true), from: false) }.accessibilityLabel("Закрыть поиск")
             } else {
                 HStack(spacing: 8) {
-                    Text("Чаты").font(.system(size: 20, weight: .semibold)).foregroundColor(.ink)
+                    if archive {
+                        Button { withAnimation(.soft(0.25)) { archive = false } } label: { Image(systemName: "chevron.left").font(.system(size: 17, weight: .semibold)).foregroundColor(.ink).frame(width: 28, height: 44).contentShape(Rectangle()) }
+                            .accessibilityLabel("Назад к чатам")
+                    }
+                    Text(archive ? "Архив" : "Чаты").font(.system(size: 20, weight: .semibold)).foregroundColor(.ink)
                     if !mesh.onlineRelay.isConnected {
                         ProgressView().controlSize(.small).accessibilityLabel("Подключение")
                     }
@@ -199,6 +222,17 @@ struct ChatsView: View {
 
     private func openSearch() { searched = true; withAnimation(.snappy) { searching = true }; searchFocused = true }
     private func closeSearch() { searchFocused = false; query = ""; withAnimation(.snappy) { searching = false } }
+
+    /// An archived chat comes back with the next message, unless it is muted
+    private func putAway(_ room: ChatRoom) {
+        guard let i = mesh.rooms.firstIndex(where: { $0.id == room.id }) else { return }
+        withAnimation(.soft(0.25)) {
+            mesh.rooms[i].archived = room.archived == true ? nil : true
+            if mesh.rooms[i].archived == true { mesh.rooms[i].pinned = false }
+            if stored.isEmpty { archive = false }
+        }
+        mesh.saveHistory()
+    }
 
     private func toggle(_ room: ChatRoom) {
         guard let i = mesh.rooms.firstIndex(where: { $0.id == room.id }) else { return }

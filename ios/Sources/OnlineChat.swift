@@ -560,12 +560,15 @@ extension MeshManager {
             return
         }
         let i = rooms.firstIndex(where: { $0.id == msg.chatId })
-        if let i = i { rooms[i].unread = (rooms[i].unread ?? 0) + 1 }
+        if let i = i {
+            rooms[i].unread = (rooms[i].unread ?? 0) + 1
+            if !isMuted(key) { rooms[i].archived = nil } // an archived chat comes back, unless it is muted
+        }
         PushManager.clearPlaceholders()
         let calledMe = group && msg.isText && msg.text.lowercased().range(of: "@\(myUsername)(?![a-z0-9_])", options: .regularExpression) != nil
         if !isMuted(key) || calledMe {
             let title = group ? "\(msg.senderName) в «\(i.map { rooms[$0].title } ?? "Группа")»" : msg.senderName
-            voiceAndNotify.sendLocalNotification(title: title, body: msg.text, sound: soundEnabled)
+            voiceAndNotify.sendLocalNotification(title: title, body: Pref.on(Pref.preview) ? msg.text : "Новое сообщение", sound: soundEnabled)
         }
     }
 

@@ -23,6 +23,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PushPin
@@ -75,6 +78,7 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
     var searched by remember { mutableStateOf(false) }
     var grouping by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<String?>(null) }
+    var archive by remember { mutableStateOf(false) }
     val q = OnlineRelayManager.clean(query)
 
     LaunchedEffect(q) {
@@ -83,7 +87,11 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
     }
     LaunchedEffect(Unit) { store.rooms.toList().forEach { store.withPeer(it.user) } }
 
-    val rooms = store.rooms.filter { q.isEmpty() || it.user.contains(q) || store.name(it.user).lowercase().contains(q) }
+    val hidden = store.rooms.filter { it.archived }
+    LaunchedEffect(hidden.isEmpty()) { if (hidden.isEmpty()) archive = false }
+    androidx.activity.compose.BackHandler(archive && !searching) { archive = false }
+    // A search looks everywhere
+    val rooms = store.rooms.filter { if (q.isEmpty()) it.archived == archive else it.user.contains(q) || store.name(it.user).lowercase().contains(q) }
         .sortedWith(compareByDescending<OnlineRoom> { it.pinned }.thenByDescending { it.updated })
 
     CompositionLocalProvider(LocalHaze provides haze) {
@@ -92,6 +100,16 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
                 Modifier.fillMaxSize().haze(haze, HazeStyle(tint = soft.paper.copy(alpha = 0.62f))).background(soft.paper),
                 contentPadding = PaddingValues(top = topInset() + 64.dp, bottom = 120.dp)
             ) {
+                if (q.isEmpty() && !archive && hidden.isNotEmpty()) item(key = "archive") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(20.dp)).clickable { archive = true }.padding(horizontal = 24.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(26.dp)
+                    ) {
+                        Icon(Icons.Outlined.Archive, null, Modifier.size(24.dp), tint = soft.quiet)
+                        Text("Архив", Modifier.weight(1f), fontSize = 16.sp)
+                        Text("${hidden.sumOf { it.unread }.takeIf { it > 0 } ?: hidden.size}", color = soft.quiet, fontSize = 13.sp)
+                    }
+                }
                 items(rooms, key = { it.user }) { room ->
                     ChatRow(store, room, onOpen = { onOpen(room.user) }, onDelete = { deleting = room.user })
                 }
@@ -102,7 +120,7 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
                         Text("Никого не нашли", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                     } else SectionTitle(if (people.isEmpty()) "Никого не нашли" else "Люди") }
                     items(people, key = { "person:" + it.username }) { person -> PersonRow(person) { onPerson(person.username) } }
-                } else if (rooms.none { it.user != ChatStore.SAVED }) {
+                } else if (store.rooms.none { it.user != ChatStore.SAVED }) {
                     item(key = "empty") {
                         Column(Modifier.fillMaxWidth().padding(top = 90.dp, start = 40.dp, end = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Playing("friend", 1, null, null, 132.dp)
@@ -136,7 +154,8 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
                     GlassButton("Закрыть поиск", onClick = { searching = false; query = "" }) { Turning("search", true, "Закрыть поиск", it, from = false) }
                 } else {
                     Row(Modifier.height(46.dp).glass(CircleShape).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Чаты", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                        if (archive) Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Назад к чатам", Modifier.padding(end = 10.dp).size(22.dp).clickable { archive = false }, tint = soft.ink)
+                        Text(if (archive) "Архив" else "Чаты", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                         if (store.auth.isAuthenticated.value && !store.relay.isConnected) {
                             CircularProgressIndicator(Modifier.padding(start = 10.dp).size(16.dp), strokeWidth = 2.dp, color = soft.quiet)
                         }
@@ -221,6 +240,8 @@ private fun ChatRow(store: ChatStore, room: OnlineRoom, onOpen: () -> Unit, onDe
         DropdownMenu(menu, { menu = false }) {
             DropdownMenuItem({ Text(if (room.pinned) "Открепить" else "Закрепить") }, { menu = false; store.togglePin(room.user) }, leadingIcon = { Icon(Icons.Outlined.PushPin, null) })
             if (room.user != ChatStore.SAVED) DropdownMenuItem({ Text(if (muted) "Включить звук" else "Без звука") }, { menu = false; store.setMuted(room.user, !muted) }, leadingIcon = { Icon(Icons.Outlined.NotificationsOff, null) })
+            if (room.unread > 0) DropdownMenuItem({ Text("Прочитано") }, { menu = false; store.markRead(room.user) }, leadingIcon = { Icon(Icons.Outlined.DoneAll, null) })
+            if (room.user != ChatStore.SAVED) DropdownMenuItem({ Text(if (room.archived) "Вернуть из архива" else "В архив") }, { menu = false; store.archive(room.user, !room.archived) }, leadingIcon = { Icon(Icons.Outlined.Archive, null) })
             DropdownMenuItem({ Text("Удалить", color = soft.danger) }, { menu = false; onDelete() }, leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = soft.danger) })
         }
     }

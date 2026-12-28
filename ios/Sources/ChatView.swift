@@ -822,6 +822,7 @@ struct Bubble: View {
     private var soft: Color { msg.isFromMe && !bare ? .white.opacity(0.85) : .quiet }
     private var online: Bool { mesh.isRich(msg.chatId) }
     private var saved: Bool { msg.chatId == MeshManager.savedId }
+    @AppStorage(Pref.letters) private var letters = "16"
     private var bare: Bool { msg.kind == "sticker" || msg.kind == "circle" || msg.isLargeEmoji }
 
     var body: some View {
@@ -1021,7 +1022,7 @@ struct Bubble: View {
                     HStack(alignment: .lastTextBaseline, spacing: 10) { Text(Links.text(msg.text)).lineLimit(1); footer }
                     VStack(alignment: .trailing, spacing: 2) { Text(Links.text(msg.text)).frame(maxWidth: .infinity, alignment: .leading); footer }
                 }
-                .font(.system(size: 16)).foregroundColor(main).tint(msg.isFromMe ? .white : tone.text)
+                .font(.system(size: CGFloat(Double(letters) ?? 16))).foregroundColor(main).tint(msg.isFromMe ? .white : tone.text)
             }
         }
     }

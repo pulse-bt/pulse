@@ -3,10 +3,11 @@ import SwiftUI
 enum Pref {
     static let calls = "pulse_calls_on", background = "pulse_calls_bg", lowBattery = "pulse_calls_low"
     static let hideIP = "pulse_hide_ip", who = "pulse_calls_who", calm = "pulse_calm", lock = "pulse_lock"
+    static let letters = "pulse_letters", preview = "pulse_note_text"
 
     static func register() {
         // Waiting for calls in the background costs battery, so only the person can switch it on
-        UserDefaults.standard.register(defaults: [calls: true, background: false, lowBattery: true, hideIP: false, who: "chats", calm: false, lock: false])
+        UserDefaults.standard.register(defaults: [calls: true, background: false, lowBattery: true, hideIP: false, who: "chats", calm: false, lock: false, letters: "16", preview: true])
     }
     static func on(_ key: String) -> Bool { UserDefaults.standard.bool(forKey: key) }
     static var isCalm: Bool { on(calm) || UIAccessibility.isReduceMotionEnabled }
@@ -24,6 +25,8 @@ struct SettingsView: View {
     @AppStorage(Pref.calm) private var calm = false
     @AppStorage(Pref.lock) private var lock = false
     @AppStorage("pulse_theme") private var theme = "system"
+    @AppStorage(Pref.letters) private var letters = "16"
+    @AppStorage(Pref.preview) private var preview = true
     @State private var confirmExit = false
     @State private var confirmRestore = false
     @State private var warnBackground = false
@@ -53,12 +56,14 @@ struct SettingsView: View {
                 section("Вид")
                 CardGroup {
                     ChoiceRow("Тема", "circle.lefthalf.filled", $theme, [("system", "Системная"), ("light", "Светлая"), ("dark", "Тёмная")])
+                    ChoiceRow("Размер текста", "textformat.size", $letters, [("14", "Мелкий"), ("16", "Обычный"), ("18", "Крупный"), ("21", "Очень крупный")])
                     Button { walls = true } label: { LinkRow("Фон чатов", "photo.on.rectangle") }
                     SwitchRow("Меньше движения", "wind", $calm, "Анимации почти выключатся")
                 }
                 section("Уведомления")
                 CardGroup {
                     SwitchRow("Звук", "bell", $mesh.soundEnabled, film: "bell")
+                    SwitchRow("Текст в уведомлениях", "eye", $preview, "Без него видно только имя")
                     SwitchRow("Вибрация", "iphone.radiowaves.left.and.right", $mesh.hapticsEnabled)
                 }
                 section("Безопасность")

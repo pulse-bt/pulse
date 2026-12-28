@@ -1005,14 +1005,16 @@ private fun Footer(msg: OnlineMessage, color: Color, modifier: Modifier = Modifi
 /** Short texts share a line with the time, long ones get it underneath. */
 @Composable
 private fun TextWithFooter(msg: OnlineMessage, main: Color, quiet: Color, onUser: (String) -> Unit) {
+    val letters = Pref.letters.toInt()
+    val line = (letters * 1.32f).sp
     if (msg.text.length <= 22 && '\n' !in msg.text) {
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            LinkText(msg.text, main, 16.sp, 21.sp, Modifier.weight(1f, fill = false), onUser)
+            LinkText(msg.text, main, letters.sp, line, Modifier.weight(1f, fill = false), onUser)
             Footer(msg, quiet)
         }
     } else {
         Column(horizontalAlignment = Alignment.End) {
-            LinkText(msg.text, main, 16.sp, 21.sp, onUser = onUser)
+            LinkText(msg.text, main, letters.sp, line, onUser = onUser)
             Footer(msg, quiet)
         }
     }
