@@ -55,6 +55,16 @@ class ChatTest {
         button.click()
     }
 
+    /** A short tap on a slow emulator may last long enough to count as holding, so it is repeated */
+    private fun turned(from: String, to: String): android.graphics.Point {
+        repeat(4) {
+            screen.wait(Until.findObject(By.desc(from)), 5_000)?.click()
+            screen.wait(Until.findObject(By.desc(to)), 5_000)?.let { return it.visibleCenter }
+        }
+        shot("failed")
+        throw AssertionError("Кнопка записи не сменилась: $to")
+    }
+
     /** Waits by the recorder's own clock: a slow emulator opens the camera late */
     private fun recorded(clock: String) {
         val seen = screen.wait(Until.hasObject(By.text(java.util.regex.Pattern.compile(clock))), 40_000)
@@ -190,8 +200,7 @@ class ChatTest {
         Thread.sleep(4_000)
         shot("stickers")
         // A tap turns the microphone into the camera. Held up to the lock, the circle goes on without the finger
-        tap("Голосовое сообщение")
-        val eye = screen.wait(Until.findObject(By.desc("Записать кружок")), 10_000).visibleCenter
+        val eye = turned("Голосовое сообщение", "Записать кружок")
         val hook = android.graphics.Point(eye.x, eye.y - 400)
         screen.swipe(arrayOf(eye, eye, hook, hook), 50)
         recorded("0:(0[3-9]|[1-5].)")
@@ -203,9 +212,8 @@ class ChatTest {
         assertTrue("${back("circle")!!.duration}", main { back("circle")!!.duration } > 4)
         Thread.sleep(1_500)
         shot("circle-sent")
-        tap("Записать кружок")
         // A voice message: up to the lock and back is not locked and is sent, letting go at the lock keeps it recording
-        val mic = screen.wait(Until.findObject(By.desc("Голосовое сообщение")), 10_000).visibleCenter
+        val mic = turned("Записать кружок", "Голосовое сообщение")
         val lock = android.graphics.Point(mic.x, mic.y - 400)
         screen.swipe(arrayOf(mic, mic, lock, lock, mic, mic), 60)
         wait("голосовое назад") { back("voice") != null }
