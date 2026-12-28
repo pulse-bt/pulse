@@ -760,10 +760,12 @@ private fun RowScope.Recorder(voice: Voice, tone: Tone, fromArrow: Boolean, hold
                         val again = voice.recording && locked // the finger came back to a locked recording
                         var filming = false
                         var last = down.position
+                        var at = down.uptimeMillis
                         /** True when the finger is up, null when the system took it away */
                         suspend fun AwaitPointerEventScope.next(): Boolean? {
                             val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return null
                             last = change.position
+                            at = change.uptimeMillis
                             val released = change.changedToUp()
                             if (!released && change.isConsumed) return null
                             change.consume()
@@ -806,6 +808,14 @@ private fun RowScope.Recorder(voice: Voice, tone: Tone, fromArrow: Boolean, hold
                             if (filming) { hold.rise = rise; hold.aside = aside }
                             val end = next()
                             if (end == false) continue
+                            // A slow phone was late to notice a short tap: the finger itself says how long it was there
+                            if (end == true && !again && at - down.uptimeMillis < 180) {
+                                if (filming) hold.state = CircleHold.State.CANCEL else cancel()
+                                change()
+                                rise = 0f
+                                aside = false
+                                break
+                            }
                             // Taken away, for example by a call: the recording is kept
                             val stay = end == null || rise >= 1f
                             if (filming) hold.state = if (stay) CircleHold.State.FREE else if (aside) CircleHold.State.CANCEL else CircleHold.State.SEND
