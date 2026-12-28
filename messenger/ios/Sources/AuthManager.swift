@@ -8,7 +8,7 @@ final class AuthManager: ObservableObject {
     @Published var statusMessage: String = ""
     @Published var isLoading: Bool = false
 
-    private let baseURL = "http://89.127.220.58:8080"
+    private let baseURL = "https://pulsebt-chat.duckdns.org"
 
     init() {
         if let token = KeychainHelper.load(key: "pulse_jwt"), !token.isEmpty {

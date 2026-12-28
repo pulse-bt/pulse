@@ -11,12 +11,23 @@ android {
         applicationId = "com.pulsebt.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 60
-        versionName = "6.0.0"
+        versionCode = 61
+        versionName = "6.1.0"
+    }
+
+    // The same key for every release, so new versions install over old ones. It lives in GitHub secrets.
+    val keyFile = System.getenv("PULSE_KEYSTORE")
+    if (keyFile != null) signingConfigs.create("pulse") {
+        storeFile = file(keyFile)
+        storeType = "pkcs12"
+        storePassword = System.getenv("PULSE_KEYSTORE_PASSWORD")
+        keyAlias = "pulse"
+        keyPassword = System.getenv("PULSE_KEYSTORE_PASSWORD")
     }
 
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("pulse")
             isMinifyEnabled = false
         }
     }

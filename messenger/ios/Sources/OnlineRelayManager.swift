@@ -50,8 +50,8 @@ final class OnlineRelayManager: ObservableObject {
     @Published var isConnected = false
     @Published var searchResults: [RemoteUserProfile] = []
 
-    static let httpBase = "http://89.127.220.58:8080"
-    private let serverURL = URL(string: "ws://89.127.220.58:8080/ws")!
+    static let httpBase = "https://pulsebt-chat.duckdns.org"
+    private let serverURL = URL(string: "wss://pulsebt-chat.duckdns.org/ws")!
     private var wsTask: URLSessionWebSocketTask?
     private var currentUsername = ""
     private var pingTimer: Timer?

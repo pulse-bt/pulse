@@ -21,7 +21,7 @@
     <application
         android:name=".PulseApplication"
         android:allowBackup="false"
-        android:usesCleartextTraffic="true"
+        android:usesCleartextTraffic="false"
         android:icon="@mipmap/ic_launcher"
         android:label="Pulse"
         android:supportsRtl="true"

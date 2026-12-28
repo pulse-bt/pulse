@@ -53,8 +53,8 @@ enum class SendResult { STORED, REJECTED, OFFLINE }
  */
 class OnlineRelayManager(private val token: () -> String?) {
     companion object {
-        const val HTTP = "http://89.127.220.58:8080"
-        private const val WS = "ws://89.127.220.58:8080/ws"
+        const val HTTP = "https://pulsebt-chat.duckdns.org"
+        private const val WS = "wss://pulsebt-chat.duckdns.org/ws"
         fun clean(name: String): String = name.trim(' ', '@').lowercase()
     }
 
