@@ -153,6 +153,7 @@ extension MeshManager {
     }
 
     func vote(_ choice: Int, _ msg: ChatMessage) {
+        if refused(msg.chatId) { return }
         let next = msg.votes?["me"] == choice ? -1 : choice
         change(msg.id, in: msg.chatId) {
             var votes = $0.votes ?? [:]
@@ -169,6 +170,7 @@ extension MeshManager {
     }
 
     func pin(_ msg: ChatMessage?, in chatId: String) {
+        if refused(chatId) { return }
         setPin(msg?.id, in: chatId)
         if let key = peerUsername(chatId) { sendControl(Envelope(k: "pin", r: msg?.id), to: key) }
     }

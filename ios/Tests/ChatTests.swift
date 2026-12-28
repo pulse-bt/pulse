@@ -283,6 +283,18 @@ final class ChatTests: XCTestCase {
         try await shot(NavigationStack { ChatView(chatId: next) }.environmentObject(mesh).environmentObject(auth), "blocked")
         calls.start("echobot2")
         XCTAssertFalse(calls.isBusy)
+        mesh.sendText("заблокированному", in: next)
+        XCTAssertEqual(mesh.messagesByChat[next]?.last?.status, .failed)
         mesh.setBlocked(false, "echobot2")
+
+        // Another name does not help a blocked person: the answer comes from it and is not shown
+        mesh.sendText("/имя echobot3", in: next)
+        try await wait("просьба сменить юз ушла") { mesh.messagesByChat[next]?.last { $0.text == "/имя echobot3" }.map { $0.status != .sending } == true }
+        mesh.setBlocked(true, "echobot2")
+        try await wait("блок перешёл на новый юз") { mesh.isBlocked("echobot3") }
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        XCTAssertFalse(mesh.messagesByChat.values.joined().contains { !$0.isFromMe && $0.text == "/имя echobot3" })
+        mesh.setBlocked(false, "echobot3")
+        XCTAssertFalse(mesh.isBlocked("echobot2") || mesh.isBlocked("echobot3"))
     }
 }

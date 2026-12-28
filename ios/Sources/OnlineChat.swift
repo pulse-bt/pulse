@@ -50,9 +50,29 @@ extension MeshManager {
         UserDefaults.standard.set(value, forKey: "pulse_mute_\(username.lowercased())")
         objectWillChange.send()
     }
+    /// Blocks the person, not the name: every name known to have the same key goes together
     func setBlocked(_ value: Bool, _ username: String) {
-        UserDefaults.standard.set(value, forKey: "pulse_block_\(username.lowercased())")
+        flagBlocked(value, username)
+        if let key = profiles[username]?.public_key, !key.isEmpty {
+            for (name, person) in profiles where person.public_key == key && name != myUsername { flagBlocked(value, name) }
+        }
+        if value { pump(username) }
         objectWillChange.send()
+    }
+    private func flagBlocked(_ value: Bool, _ username: String) { UserDefaults.standard.set(value, forKey: "pulse_block_\(username.lowercased())") }
+
+    /// A blocked person who took another name stays blocked
+    private func keepBlocked(_ username: String) {
+        guard let key = profiles[username]?.public_key, !key.isEmpty, username != myUsername, !isBlocked(username) else { return }
+        guard profiles.contains(where: { $0.value.public_key == key && isBlocked($0.key) }) else { return }
+        flagBlocked(true, username)
+        objectWillChange.send()
+    }
+
+    func refused(_ chatId: String) -> Bool {
+        guard let user = peerUsername(chatId), isBlocked(user) else { return false }
+        notice = "Контакт заблокирован. Сначала разблокируй"
+        return true
     }
 
     func setupOnlineRelay() {
@@ -101,6 +121,7 @@ extension MeshManager {
                 if let key = profile.public_key, !key.isEmpty {
                     _ = self.crypto.deriveSharedKey(peerId: username, remotePublicKeyBase64: key)
                 }
+                self.keepBlocked(username)
             }
             let ready = self.crypto.hasECDHKey(for: username)
             while let next = self.keyWaiters[username]?.first {
@@ -158,7 +179,7 @@ extension MeshManager {
             }
             Walls.shared.move(room.id, chatId)
             if isMuted(old) { setMuted(false, old); setMuted(true, new) }
-            if isBlocked(old) { setBlocked(false, old); setBlocked(true, new) }
+            if isBlocked(old) { flagBlocked(false, old); flagBlocked(true, new) }
             for group in rooms.compactMap({ peerUsername($0.id) }) where Self.isGroupKey(group) { memberRenamed(old, to: new, group) }
             profiles[old] = nil // somebody else may take the name one day
             profileLoadedAt[old] = nil
@@ -204,6 +225,7 @@ extension MeshManager {
 
     func transmit(_ msg: ChatMessage) {
         guard let user = peerUsername(msg.chatId) else { return }
+        if refused(msg.chatId) { return setStatus(msg.id, .failed) }
         if Self.isGroupKey(user) { sendToGroup(msg, user) } else { pump(user) }
     }
 
@@ -211,6 +233,10 @@ extension MeshManager {
     /// Ids stay the same on a retry, so the server keeps a single copy.
     func pump(_ user: String) {
         guard !Self.isGroupKey(user), !inFlight.contains(user) else { return }
+        if isBlocked(user) { // what waited for a blocked person is not sent; groups go on, and so does deleting
+            (messagesByChat[Self.onlinePrefix + user] ?? []).filter { $0.isFromMe && $0.status == .sending }.forEach { setStatus($0.id, .failed) }
+            outbox.removeAll { $0.to == user && $0.envelope.g == nil && $0.envelope.k != "del" }
+        }
         let msg = messagesByChat[Self.onlinePrefix + user]?.first { $0.isFromMe && $0.status == .sending && !$0.waitsForUpload }
         let item = msg == nil ? outbox.first { $0.to == user } : nil
         guard let id = msg?.id ?? item?.id else { return }
@@ -339,6 +365,7 @@ extension MeshManager {
     }
 
     func retry(_ msg: ChatMessage) {
+        if refused(msg.chatId) { return }
         if msg.file != nil { // the server may have dropped the old copy, so send a new one
             change(msg.id, in: msg.chatId) {
                 $0.file = $0.file.map { MediaInfo(size: $0.size, name: $0.name, w: $0.w, h: $0.h) }
@@ -373,6 +400,11 @@ extension MeshManager {
         let kind = String(body[..<mark])
         withPeer(from) { [weak self] ready in
             guard let self = self else { return }
+            if self.isBlocked(from) { // the key has shown who it is
+                self.processing.remove(id)
+                self.onlineRelay.acknowledge([id])
+                return
+            }
             if ready, let plain = self.crypto.decryptOnline(cipher, peerId: from) {
                 self.accept(id, from, Self.envelope(kind, plain))
                 return
@@ -381,6 +413,11 @@ extension MeshManager {
             self.withPeer(from, refresh: true) { ready in
                 guard ready, Date().timeIntervalSince(self.profileLoadedAt[from] ?? .distantPast) < 60 else {
                     self.processing.remove(id) // offline: not confirmed, so the server sends it again
+                    return
+                }
+                if self.isBlocked(from) {
+                    self.processing.remove(id)
+                    self.onlineRelay.acknowledge([id])
                     return
                 }
                 let plain = self.crypto.decryptOnline(cipher, peerId: from)
@@ -556,6 +593,7 @@ extension MeshManager {
     }
 
     func edit(_ msg: ChatMessage, to text: String) {
+        if refused(msg.chatId) { return }
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, clean != msg.text else { return }
         update(msg.id, in: msg.chatId, fromMe: true) { $0.text = clean; $0.edited = true }
@@ -571,6 +609,7 @@ extension MeshManager {
     }
 
     func react(_ emoji: String, to msg: ChatMessage) {
+        if refused(msg.chatId) { return }
         let next = msg.reactions?["me"] == emoji ? nil : emoji
         if let next = next { Motion.react(msg.id, "me", next) }
         update(msg.id, in: msg.chatId, fromMe: nil) { $0.reactions = Self.merged($0.reactions, "me", next) }

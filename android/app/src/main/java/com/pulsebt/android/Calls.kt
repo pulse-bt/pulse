@@ -250,9 +250,10 @@ object Calls {
         val cipher = try { Base64.decode(payload.removePrefix("E2E2:"), Base64.DEFAULT) } catch (_: Exception) { return }
         fun open() = store.crypto.decryptOnline(cipher, "online:$from")?.let { try { JSONObject(String(it)) } catch (_: Exception) { null } }
         store.withPeer(from) { _, _ ->
+            if (store.isBlocked(from)) return@withPeer
             val signal = open()
             if (signal != null) handle(signal, from, id)
-            else store.withPeer(from, refresh = true) { _, _ -> open()?.let { handle(it, from, id) } }
+            else store.withPeer(from, refresh = true) { _, _ -> if (!store.isBlocked(from)) open()?.let { handle(it, from, id) } }
         }
     }
 

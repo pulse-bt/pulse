@@ -369,8 +369,23 @@ class ChatTest {
         main { Calls.start("echobot2") }
         assertTrue(main { !Calls.busy })
         shot("blocked")
+        main {
+            val count = store.messages["echobot2"]!!.size
+            store.sendText("echobot2", "заблокированному", 0, null)
+            assertTrue("Ушло заблокированному", store.messages["echobot2"]!!.size == count)
+        }
         screen.findObject(By.text("Разблокировать")).click()
         assertTrue("Поле ввода не вернулось", screen.wait(Until.hasObject(By.desc("Стикеры")), 10_000) == true)
         assertTrue(main { !store.isBlocked("echobot2") })
+
+        // Another name does not help a blocked person: the answer comes from it and is not shown
+        main { store.sendText("echobot2", "/имя echobot3", 0, null) }
+        wait("просьба сменить юз ушла") { store.messages["echobot2"]!!.last { it.text == "/имя echobot3" }.status != Status.SENDING }
+        main { store.setBlocked("echobot2", true) }
+        wait("блок перешёл на новый юз") { store.isBlocked("echobot3") }
+        Thread.sleep(3_000)
+        assertTrue("Заблокированный дописался", main { store.messages.values.flatten().none { !it.mine && it.text == "/имя echobot3" } })
+        main { store.setBlocked("echobot3", false) }
+        assertTrue(main { !store.isBlocked("echobot2") && !store.isBlocked("echobot3") })
     }
 }

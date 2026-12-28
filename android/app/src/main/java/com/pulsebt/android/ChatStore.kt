@@ -475,7 +475,25 @@ class ChatStore(
     fun isMuted(user: String) = muted[user] == true
     fun isBlocked(user: String) = blocked[user] == true
     fun setMuted(user: String, on: Boolean) = setFlag("muted", muted, user, on)
-    fun setBlocked(user: String, on: Boolean) = setFlag("blocked", blocked, user, on)
+    /** Blocks the person, not the name: every name known to have the same key goes together */
+    fun setBlocked(user: String, on: Boolean) {
+        val key = people[user]?.publicKey
+        val same = if (key.isNullOrEmpty()) emptyList() else people.filter { it.value.publicKey == key && it.key != username }.keys.toList()
+        (same + user).distinct().forEach { setFlag("blocked", blocked, it, on) }
+        if (on) pump(user)
+    }
+
+    /** A blocked person who took another name stays blocked */
+    private fun keepBlocked(user: String) {
+        val key = people[user]?.publicKey
+        if (key.isNullOrEmpty() || user == username || isBlocked(user)) return
+        if (blocked.keys.any { people[it]?.publicKey == key }) setFlag("blocked", blocked, user, true)
+    }
+
+    private fun refused(user: String): Boolean {
+        if (isBlocked(user)) say("Контакт заблокирован. Сначала разблокируй")
+        return isBlocked(user)
+    }
     private fun setFlag(name: String, map: MutableMap<String, Boolean>, user: String, on: Boolean) {
         if (on) map[user] = true else map.remove(user)
         prefs.edit().putStringSet(name, map.keys.toSet()).apply()
@@ -506,6 +524,7 @@ class ChatStore(
                 }
                 loadedAt[user] = System.currentTimeMillis()
                 profile.publicKey?.let { crypto.deriveSharedKey(key, it) }
+                keepBlocked(user)
                 save()
             }
             waiters.remove(user)?.forEach { it(crypto.hasKey(key), reached) }
@@ -547,7 +566,7 @@ class ChatStore(
             }
             Walls.move(app, old, new)
             if (isMuted(old)) { setMuted(old, false); setMuted(new, true) }
-            if (isBlocked(old)) { setBlocked(old, false); setBlocked(new, true) }
+            if (isBlocked(old)) { setFlag("blocked", blocked, old, false); setFlag("blocked", blocked, new, true) }
             rooms.filter { isGroup(it.user) }.forEach { memberRenamed(old, new, it.user) }
             people.remove(old) // somebody else may take the name one day
             loadedAt.remove(old)
@@ -792,6 +811,10 @@ class ChatStore(
     }
 
     private fun add(user: String, new: OnlineMessage) {
+        if (new.mine && refused(user)) {
+            mediaFile(new.id).delete()
+            return
+        }
         val msg = if (user == SAVED) new.copy(status = Status.READ, readyAt = new.time) else new
         messages[user] = messages[user].orEmpty() + msg
         editRoom(user) { it.copy(updated = msg.time) }
@@ -804,6 +827,7 @@ class ChatStore(
     }
 
     fun retry(user: String, msg: OnlineMessage) {
+        if (refused(user)) return
         loadedAt.remove(user)
         // The server may have dropped the old copy of a file, so send a new one
         change(msg.id, user, null) { it.copy(status = Status.SENDING, info = it.info?.renewed(), readyAt = 0) }
@@ -817,6 +841,10 @@ class ChatStore(
      */
     private fun pump(user: String) {
         if (user in busy || user == SAVED || isGroup(user)) return
+        if (isBlocked(user)) { // what waited for a blocked person is not sent; groups go on, and so does deleting
+            messages[user]?.filter { it.mine && it.status == Status.SENDING }?.forEach { m -> change(m.id, user, null) { it.copy(status = Status.FAILED) } }
+            outbox.removeAll { it.to == user && !it.envelope.has("g") && it.envelope.optString("k") != "del" }
+        }
         val msg = messages[user]?.firstOrNull { it.mine && it.status == Status.SENDING && it.ready }
         val item = if (msg == null) outbox.firstOrNull { it.to == user } else null
         val id = msg?.id ?: item?.id ?: return
@@ -1061,12 +1089,14 @@ class ChatStore(
     fun sendPoll(user: String, question: String, options: List<String>) = add(user, outgoing("poll", question, 0, null).copy(options = options))
 
     fun vote(user: String, msg: OnlineMessage, choice: Int) {
+        if (refused(user)) return
         val next = if (msg.votes["me"] == choice) -1 else choice
         change(msg.id, user, null) { it.copy(votes = if (next < 0) it.votes - "me" else it.votes + ("me" to next)) }
         control(user, JSONObject().put("k", "vote").put("r", msg.id).put("s", next))
     }
 
     fun pin(user: String, msg: OnlineMessage?) {
+        if (refused(user)) return
         editRoom(user) { it.copy(pinnedId = msg?.id) }
         control(user, JSONObject().put("k", "pin").putOpt("r", msg?.id))
         save()
@@ -1086,6 +1116,10 @@ class ChatStore(
 
         fun attempt(last: Boolean) {
             withPeer(from, refresh = last) { ready, reached ->
+                if (isBlocked(from)) { // the key has shown who it is
+                    processing.remove(id)
+                    return@withPeer relay.acknowledge(id)
+                }
                 if (last && !reached) {
                     processing.remove(id) // offline: not confirmed, so the server sends it again
                     return@withPeer
@@ -1275,6 +1309,7 @@ class ChatStore(
     }
 
     fun edit(user: String, msg: OnlineMessage, text: String) {
+        if (refused(user)) return
         val clean = text.trim()
         if (clean.isEmpty() || clean == msg.text) return
         change(msg.id, user, true) { it.copy(text = clean, edited = true) }
@@ -1290,6 +1325,7 @@ class ChatStore(
     }
 
     fun react(user: String, msg: OnlineMessage, emoji: String) {
+        if (refused(user)) return
         val next = if (msg.reactions["me"] == emoji) "" else emoji
         Reacted.now(msg.id, "me", next)
         change(msg.id, user, null) { it.copy(reactions = merged(it.reactions, "me", next)) }

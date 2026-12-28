@@ -233,8 +233,9 @@ final class CallCenter: NSObject, ObservableObject {
         guard let mesh = mesh, !mesh.isBlocked(from), let cipher = Data(base64Encoded: String(payload.dropFirst(5))) else { return }
         func open() -> CallSignal? { mesh.crypto.decryptOnline(cipher, peerId: from).flatMap { try? JSONDecoder().decode(CallSignal.self, from: $0) } }
         mesh.withPeer(from) { [weak self] _ in
+            if mesh.isBlocked(from) { return }
             if let signal = open() { self?.handle(signal, from, call); return }
-            mesh.withPeer(from, refresh: true) { _ in if let signal = open() { self?.handle(signal, from, call) } }
+            mesh.withPeer(from, refresh: true) { _ in if !mesh.isBlocked(from), let signal = open() { self?.handle(signal, from, call) } }
         }
     }
 
