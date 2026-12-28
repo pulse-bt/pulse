@@ -119,8 +119,9 @@ fun CircleRecorder(tone: Tone, hold: CircleHold, onClose: () -> Unit, onDone: (F
     fun stop(then: () -> Unit = {}) {
         val current = recording
         later.launch {
-            withTimeoutOrNull(4_000) {
-                while (screen.previewStreamState.value != PreviewView.StreamState.STREAMING || android.os.SystemClock.elapsedRealtime() - boundAt[0] < 700) delay(50)
+            // The clock of the recording goes on only when the new camera gives pictures
+            if (current != null) withTimeoutOrNull(8_000) {
+                while (recording != null && millis - boundAt[0] < 500) delay(50)
             }
             current?.stop()
             then()
@@ -157,7 +158,7 @@ fun CircleRecorder(tone: Tone, hold: CircleHold, onClose: () -> Unit, onDone: (F
         if (!allowed) return@LaunchedEffect
         try {
             cameras.unbindAll()
-            boundAt[0] = android.os.SystemClock.elapsedRealtime()
+            boundAt[0] = millis
             val preview = Preview.Builder().build().also { it.setSurfaceProvider(screen.surfaceProvider) }
             shown[0] = preview
             cameras.bindToLifecycle(owner, if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA, preview, capture)
