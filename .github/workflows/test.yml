@@ -26,7 +26,7 @@ jobs:
       - name: Server and films
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
-          bash test/run.sh && node test/limits.js
+          bash test/run.sh && node test/limits.js && node test/api.js
           bash test/films.sh android/app/src/androidTest/assets
           cd android/app/src/main
           sed -i 's#https://pulsebt-chat.duckdns.org#http://10.0.2.2:8080#; s#wss://pulsebt-chat.duckdns.org#ws://10.0.2.2:8080#' java/com/pulsebt/android/*.kt
@@ -76,7 +76,7 @@ jobs:
       - name: Server and films
         run: |
           brew install -q xcodegen ffmpeg
-          bash test/run.sh && node test/limits.js
+          bash test/run.sh && node test/limits.js && node test/api.js
           bash test/films.sh /tmp/pulse-films; mkdir -p /tmp/pulse-shots
           cd ios
           sed -i '' 's#https://pulsebt-chat.duckdns.org#http://127.0.0.1:8080#; s#wss://pulsebt-chat.duckdns.org#ws://127.0.0.1:8080#' Sources/*.swift

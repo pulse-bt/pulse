@@ -15,7 +15,13 @@ const emailCodes = new Map(); // email -> { code, expiresAt }
 const codeRateLimit = new Map(); // email -> lastSentMs
 const failures = new Map(); // key -> { count, resetAt }
 const MAX_BODY = 15 * 1024 * 1024;
-const OWNER = "pulse_creator";
+// Nobody can register these: they look like the messenger itself
+const RESERVED = new Set(["pulse_creator", "pulse", "creator", "admin", "support", "official", "dev", "owner", "root", "node", "flux", "dark", "core", "code"]);
+const { setBadge, setAlias, roleOf } = require("./grant"); // the owner of Pulse is not among them: only a command on the server names one
+const NAME_REST_DAYS = 30; // a freed username waits this long before someone else may take it
+const DEVICE_DAYS = 30; // a device silent for longer no longer holds messages back
+const BANNED = "Аккаунт заблокирован";
+const CALL_SIZE = 64 * 1024;
 const SMALL_BODY = 16 * 1024; // sign in, codes
 const PROFILE_BODY = 2 * 1024 * 1024; // with a photo
 const MAX_PHOTO = 1024 * 1024;
@@ -90,6 +96,15 @@ function verifyToken(token) {
   }
 }
 
+const codeKey = (reset, email) => (reset ? `reset:${email}` : email);
+function codeMatches(key, code) {
+  const saved = emailCodes.get(key);
+  if (!saved || saved.expiresAt < Date.now()) return false;
+  if (saved.code === code) return true;
+  if (++saved.attempts >= 5) emailCodes.delete(key);
+  return false;
+}
+
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
@@ -145,18 +160,110 @@ function openSender(value) {
 
 // The token proves the account id; the username always comes from the database,
 // so a token issued before a rename can never act as the old username.
+// Tokens from Pulse 7 also name a session, which can be ended from another device.
 async function loadSession(token) {
   const t = verifyToken(token);
   if (!t || !t.id) return null;
-  const q = await pool.query("SELECT id, username, email FROM users WHERE id = $1", [String(t.id)]);
-  return q.rows[0] || null;
+  const q = await pool.query("SELECT id, username, email, (SELECT w.role || ':' || w.seal FROM admins w WHERE w.user_id = users.id) AS access, tokens_after FROM users WHERE id = $1", [String(t.id)]);
+  const user = q.rows[0];
+  if (!user) return null;
+  const base = { id: user.id, username: user.username, email: user.email, role: roleOf(JWT_SECRET, user.id, user.access) };
+  if (!t.sid) return Number(t.iat || 0) >= Number(user.tokens_after || 0) ? { ...base, sid: "", linked: true } : null;
+  const own = await pool.query("SELECT linked FROM sessions WHERE id = $1 AND user_id = $2", [String(t.sid), user.id]);
+  return own.rows.length > 0 ? { ...base, sid: String(t.sid), linked: own.rows[0].linked } : null;
+}
+
+const newToken = (user, sid) => signToken({ id: user.id, username: user.username, email: user.email, ...(sid ? { sid } : {}) });
+
+async function openSession(userId, device, linked, linkKey) {
+  const sid = crypto.randomUUID();
+  await pool.query(
+    "INSERT INTO sessions (id, user_id, name, platform, linked, link_key, seen_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    [sid, userId, short(device && device.name, 60) || "Устройство", short(device && device.platform, 20), linked, linkKey || "", Date.now()]
+  );
+  return sid;
+}
+
+// Devices that hold the account key and therefore get their own copy of every message
+// Messages that came while nobody was signed in, or for an app before 7.0, go to the device that took over
+async function claimWaiting(user, sid) {
+  await pool.query("UPDATE messages SET device = $1 WHERE to_user = ANY($2) AND device = ''", [sid, [userHash(user.username), user.username]]);
+  await pool.query("UPDATE push_tokens SET session = $1 WHERE user_id = $2 AND session = ''", [sid, user.id]);
+  await pool.query("UPDATE users SET legacy_seen = 0, tokens_after = $1 WHERE id = $2", [Date.now(), user.id]);
+}
+
+async function linkedDevices(userId, except = "") {
+  const q = await pool.query(
+    "SELECT id FROM sessions WHERE user_id = $1 AND linked AND id <> $2 AND seen_at > $3",
+    [userId, except, Date.now() - DEVICE_DAYS * 86400_000]
+  );
+  return q.rows.map((row) => row.id);
+}
+
+function closeSockets(username, which, reason) {
+  for (const ws of [...(clients.get(username) || [])]) {
+    if (!which(ws)) continue;
+    if (ws.readyState === 1) ws.send(JSON.stringify({ type: "auth_error", error: reason, banned: reason === BANNED }));
+    ws.close(4002, "ended");
+    dropSocket(ws);
+  }
+}
+
+// Ends every sign-in except one. Apps before 7.0 have no session, their tokens die by date
+async function endSessions(user, keep = "") {
+  const gone = await pool.query("DELETE FROM sessions WHERE user_id = $1 AND id <> $2 RETURNING id", [user.id, keep]);
+  await pool.query("UPDATE users SET tokens_after = $1, legacy_seen = 0 WHERE id = $2", [Date.now(), user.id]);
+  // What waited for them goes to the device that stays, or waits for the next sign-in
+  const to = [userHash(user.username), user.username];
+  await pool.query("UPDATE messages m SET device = $1 WHERE to_user = ANY($2) AND device <> $1 AND NOT EXISTS (SELECT 1 FROM messages k WHERE k.id = m.id AND k.to_user = ANY($2) AND k.device = $1) AND device = (SELECT MIN(d.device) FROM messages d WHERE d.id = m.id AND d.to_user = ANY($2))", [keep, to]);
+  await pool.query("DELETE FROM messages WHERE to_user = ANY($1) AND device = ANY($2)", [to, gone.rows.map((row) => row.id)]);
+  await pool.query("DELETE FROM push_tokens WHERE user_id = $1 AND session <> $2", [user.id, keep]);
+  closeSockets(user.username, (ws) => ws.sid !== keep || !keep, "Вход завершён с другого устройства");
+}
+
+// One mailbox has many spellings: a+1@x is a@x, and Gmail ignores dots
+function mailbox(email) {
+  let [name, host] = email.split("@");
+  name = name.split("+")[0];
+  if (host === "googlemail.com") host = "gmail.com";
+  return `${host === "gmail.com" ? name.replace(/\./g, "") : name}@${host}`;
+}
+const isBanned = async (email) => (await pool.query("SELECT 1 FROM bans WHERE email = $1", [mailbox(email)])).rows.length > 0;
+
+// Signs the person out everywhere and frees every name at once. The account itself stays, so a ban can be lifted
+async function ban(user, by) {
+  closeSockets(user.username, () => true, BANNED);
+  await pool.query("INSERT INTO bans (email, user_id, username, banned_by) VALUES ($1, $2, $3, $4) ON CONFLICT (email) DO UPDATE SET user_id = $2, username = $3, banned_by = $4", [mailbox(user.email), user.id, user.username, by]);
+  await endSessions(user);
+  await pool.query("DELETE FROM push_tokens WHERE user_id = $1", [user.id]);
+  await pool.query("DELETE FROM messages WHERE to_user = ANY($1)", [[userHash(user.username), user.username]]);
+  // Otherwise the next owner of the name would look like the author of what still waits
+  const waiting = await pool.query("SELECT id, from_user FROM messages", []);
+  const own = waiting.rows.filter((row) => openSender(row.from_user) === user.username).map((row) => row.id);
+  if (own.length > 0) await pool.query("DELETE FROM messages WHERE id = ANY($1)", [own]);
+  await pool.query("DELETE FROM receipts WHERE to_user = $1", [userHash(user.username)]);
+  await pool.query("DELETE FROM user_aliases WHERE owner_id = $1", [user.id]);
+  await pool.query("DELETE FROM old_names WHERE user_id = $1", [user.id]);
+  await pool.query("UPDATE users SET username = $1 WHERE id = $2", [`~${user.id}`, user.id]); // "~" cannot be registered
 }
 
 async function resolveUser(name) {
-  const alias = await pool.query("SELECT owner_username FROM user_aliases WHERE alias = $1", [name]);
-  const real = alias.rows.length > 0 ? alias.rows[0].owner_username : name;
-  const q = await pool.query("SELECT username FROM users WHERE username = $1", [real]);
-  return q.rows.length > 0 ? real : null;
+  const q = await pool.query(
+    "SELECT username FROM users WHERE username = $1 OR id = (SELECT owner_id FROM user_aliases WHERE alias = $1) ORDER BY username = $1 DESC LIMIT 1", [name]
+  );
+  if (q.rows.length > 0) return q.rows[0].username;
+  // Someone who renamed is still reachable by the old name while it rests
+  const old = await pool.query("SELECT u.username FROM old_names o JOIN users u ON u.id = o.user_id WHERE o.name = $1 AND o.until > $2", [name, Date.now()]);
+  return old.rows.length > 0 ? old.rows[0].username : null;
+}
+
+// The previous owner may take the name back at any time
+async function nameTaken(name, userId = "") {
+  if ((await pool.query("SELECT 1 FROM users WHERE username = $1 AND id <> $2", [name, userId])).rows.length > 0) return true;
+  if ((await pool.query("SELECT 1 FROM old_names WHERE name = $1 AND until > $2 AND user_id <> $3", [name, Date.now(), userId || "-"])).rows.length > 0) return true;
+  const alias = await pool.query("SELECT owner_id FROM user_aliases WHERE alias = $1", [name]);
+  if (alias.rows.length > 0) return !userId || alias.rows[0].owner_id !== userId;
+  return RESERVED.has(name);
 }
 
 function liveSockets(username) {
@@ -202,7 +309,10 @@ function readPiece(req) {
 async function handleFile(req, res, session, id, index) {
   const dir = path.join(FILES_DIR, id);
   if (req.method === "DELETE" && index === undefined) {
-    // The id is random and travels only inside the encrypted message, so whoever knows it took part in the chat
+    // The id is random and travels only inside the encrypted message, so whoever knows it took part in the chat.
+    // A receiver with several devices leaves it for the others; it goes away by age
+    const own = await pool.query("SELECT 1 FROM files WHERE id = $1 AND owner = $2", [id, session.id]);
+    if (own.rows.length === 0 && (await linkedDevices(session.id, session.sid)).length > 0) return sendJson(res, 200, { ok: true, kept: true });
     await pool.query("DELETE FROM files WHERE id = $1", [id]);
     await fs.promises.rm(dir, { recursive: true, force: true });
     return sendJson(res, 200, { ok: true });
@@ -335,8 +445,10 @@ function pushLater(id, username) {
   }, Number(process.env.PUSH_DELAY_MS || 4000)).unref();
 }
 
-async function sendMessage(fromUser, body) {
-  const rate = `send:${fromUser}`;
+async function sendMessage(session, body) {
+  const fromUser = session.username;
+  if (!session.linked) throw new HttpError(403, "Сначала подтверди вход на другом устройстве");
+  const rate = `send:${session.id}`;
   if (isBlocked(rate, SENDS_PER_MINUTE)) throw new HttpError(429, "Слишком много сообщений. Подожди минуту");
   addFailure(rate, 60_000);
   const target = cleanName(body.to);
@@ -346,34 +458,57 @@ async function sendMessage(fromUser, body) {
   if (typeof id !== "string" || !/^[\w-]{1,80}$/.test(id)) throw new HttpError(400, "Некорректный id");
   const realTarget = await resolveUser(target);
   if (!realTarget) throw new HttpError(404, "Пользователь не найден");
-  const stored = await pool.query(
-    "INSERT INTO messages (id, from_user, to_user, payload, delivered) VALUES ($1, $2, $3, $4, FALSE) ON CONFLICT DO NOTHING",
-    [id, sealSender(fromUser), userHash(realTarget), payload]
-  );
-  for (const ws of liveSockets(realTarget)) pushMessages(ws, [{ id, from: fromUser, payload }]);
+  const to = (await pool.query("SELECT id, legacy_seen FROM users WHERE username = $1", [realTarget])).rows[0];
+  if (!to) throw new HttpError(404, "Пользователь не найден");
+  // A message to oneself is a copy for one's other devices
+  const self = to.id === session.id;
+  const devices = await linkedDevices(to.id, self ? session.sid : "");
+  const old = Number(to.legacy_seen || 0) > Date.now() - DEVICE_DAYS * 86400_000;
+  if (!self && (devices.length === 0 || old)) devices.push(""); // "" is an app before 7.0
+  let stored = 0;
+  for (const device of devices) {
+    const q = await pool.query(
+      "INSERT INTO messages (id, from_user, to_user, payload, delivered, device) VALUES ($1, $2, $3, $4, FALSE, $5) ON CONFLICT DO NOTHING",
+      [id, sealSender(fromUser), userHash(realTarget), payload, device]
+    );
+    stored += q.rowCount;
+  }
+  for (const ws of liveSockets(realTarget)) if (devices.includes(ws.sid)) pushMessages(ws, [{ id, from: fromUser, payload }]);
   // Edits, reactions and "read" marks travel the same way, so new apps say what deserves a push
-  if (stored.rowCount === 1 && (body.notify === 1 || /^E2E(_VOICE|_PHOTO)?:/.test(payload))) pushLater(id, realTarget);
+  if (stored > 0 && !self && (body.notify === 1 || /^E2E(_VOICE|_PHOTO)?:/.test(payload))) pushLater(id, realTarget);
   return id;
 }
 
-async function pendingFor(username) {
+async function pendingFor(session) {
+  if (!session.linked) return [];
   const q = await pool.query(
-    "SELECT id, from_user, payload FROM messages WHERE to_user = ANY($1) ORDER BY created_at ASC",
-    [[userHash(username), username]]
+    "SELECT id, from_user, payload FROM messages WHERE to_user = ANY($1) AND device = $2 ORDER BY created_at ASC",
+    [[userHash(session.username), session.username], session.sid]
   );
-  return q.rows.map((row) => ({ id: row.id, from: openSender(row.from_user), payload: row.payload }));
+  const names = new Map(); // the sender may have renamed while the message waited
+  const out = [];
+  for (const row of q.rows) {
+    const from = openSender(row.from_user);
+    if (!names.has(from)) names.set(from, (await resolveUser(from)) || from);
+    out.push({ id: row.id, from: names.get(from), payload: row.payload });
+  }
+  return out;
 }
 
-async function confirmDelivery(username, ids) {
+async function confirmDelivery(session, ids) {
   const clean = (Array.isArray(ids) ? ids : []).filter((i) => typeof i === "string" && !i.includes("\0")).slice(0, 1000);
-  if (clean.length === 0) return;
+  if (clean.length === 0 || !session.linked) return;
+  const to = [userHash(session.username), session.username];
   const q = await pool.query(
-    "DELETE FROM messages WHERE id = ANY($1) AND to_user = ANY($2) RETURNING id, from_user",
-    [clean, [userHash(username), username]]
+    "DELETE FROM messages WHERE id = ANY($1) AND to_user = ANY($2) AND device = $3 RETURNING id, from_user",
+    [clean, to, session.sid]
   );
+  if (q.rows.length === 0) return;
+  // Copies for the person's other devices stay, but the sender already has an answer
+  await pool.query("UPDATE messages SET delivered = TRUE WHERE id = ANY($1) AND to_user = ANY($2)", [q.rows.map((row) => row.id), to]);
   for (const row of q.rows) {
-    const sender = openSender(row.from_user);
-    if (!sender) continue;
+    const sender = await resolveUser(openSender(row.from_user));
+    if (!sender || sender === session.username) continue;
     const sockets = liveSockets(sender);
     if (sockets.length > 0) {
       for (const ws of sockets) ws.send(JSON.stringify({ type: "ack", id: row.id, delivered: true }));
@@ -388,11 +523,12 @@ const KEEP_DAYS = Number(process.env.UNDELIVERED_DAYS || 7);
 
 async function dropUndelivered() {
   const q = await pool.query(
-    "DELETE FROM messages WHERE created_at < NOW() - make_interval(secs => $1) RETURNING id, from_user",
+    "DELETE FROM messages WHERE created_at < NOW() - make_interval(secs => $1) RETURNING id, from_user, delivered",
     [KEEP_DAYS * 86400]
   );
   for (const row of q.rows) {
-    const sender = openSender(row.from_user);
+    if (row.delivered) continue; // another device of the same person has it
+    const sender = await resolveUser(openSender(row.from_user));
     if (!sender) continue;
     // Apps before 6.1 ignore this event, so for them the note waits until the sender updates
     const sockets = liveSockets(sender).filter((ws) => ws.wantsFail);
@@ -403,6 +539,7 @@ async function dropUndelivered() {
     }
   }
   await pool.query("DELETE FROM receipts WHERE created_at < NOW() - INTERVAL '30 days'");
+  await pool.query("DELETE FROM old_names WHERE until < $1", [Date.now()]);
   if (q.rows.length > 0) console.log(`Removed ${q.rows.length} undelivered messages`);
 }
 const sweep = async () => {
@@ -413,6 +550,22 @@ const sweep = async () => {
 function sendJson(res, status, obj) {
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify(obj));
+}
+
+// Badges come only from here, so an app cannot invent one for itself
+// The account id is shown only to the people with admin access
+function publicProfile({ id, access, ...u }, viewer) {
+  const verified = roleOf(JWT_SECRET, id, access) === "owner";
+  const badges = [...(verified ? ["owner"] : []), ...u.badges];
+  return {
+    ...u, ...(viewer && viewer.role && viewer.linked ? { id } : {}), verified, badges, badge: badges.includes(u.badge) ? u.badge : badges[0] || "",
+    is_online: liveSockets(u.username).length > 0,
+    last_seen: Number(u.last_seen || 0)
+  };
+}
+
+function tellDevices(username, event, except = "") {
+  for (const ws of liveSockets(username)) if (ws.linked && ws.sid !== except) ws.send(JSON.stringify(event));
 }
 
 async function initDB() {
@@ -437,15 +590,6 @@ async function initDB() {
       alias TEXT PRIMARY KEY,
       owner_username TEXT NOT NULL
     );
-    INSERT INTO user_aliases (alias, owner_username) VALUES
-      ('pulse', 'pulse_creator'),
-      ('creator', 'pulse_creator'),
-      ('admin', 'pulse_creator'),
-      ('support', 'pulse_creator'),
-      ('official', 'pulse_creator'),
-      ('dev', 'pulse_creator'),
-      ('owner', 'pulse_creator')
-    ON CONFLICT (alias) DO NOTHING;
     CREATE TABLE IF NOT EXISTS backups (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       encrypted_blob TEXT NOT NULL,
@@ -481,8 +625,57 @@ async function initDB() {
       delivered BOOLEAN DEFAULT FALSE
     );
     CREATE INDEX IF NOT EXISTS messages_to_user_idx ON messages (to_user, created_at);
+    ALTER TABLE messages ADD COLUMN IF NOT EXISTS device TEXT NOT NULL DEFAULT '';
+    ALTER TABLE messages DROP CONSTRAINT IF EXISTS messages_pkey;
+    CREATE UNIQUE INDEX IF NOT EXISTS messages_copy_idx ON messages (id, to_user, device);
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS tokens_after BIGINT DEFAULT 0;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS legacy_seen BIGINT DEFAULT 0;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS badge TEXT DEFAULT '';
+    ALTER TABLE push_tokens ADD COLUMN IF NOT EXISTS session TEXT NOT NULL DEFAULT '';
+    CREATE TABLE IF NOT EXISTS sessions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      platform TEXT DEFAULT '',
+      linked BOOLEAN DEFAULT FALSE,
+      link_key TEXT DEFAULT '',
+      link_box TEXT DEFAULT '',
+      seen_at BIGINT DEFAULT 0,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions (user_id);
+    CREATE TABLE IF NOT EXISTS user_badges (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      badge TEXT NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      PRIMARY KEY (user_id, badge)
+    );
+    CREATE TABLE IF NOT EXISTS admins (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      role TEXT NOT NULL,
+      seal TEXT NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS bans (
+      email TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      username TEXT NOT NULL,
+      banned_by TEXT NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS old_names (
+      name TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      until BIGINT NOT NULL
+    );
   `);
-  console.log("PostgreSQL v3.1 ready");
+  // Extra names belong to the account id. Bound once: a later owner of the same username gets nothing
+  const bound = await pool.query("SELECT 1 FROM information_schema.columns WHERE table_name = 'user_aliases' AND column_name = $1", ["owner_id"]);
+  if (bound.rows.length === 0) {
+    await pool.query("ALTER TABLE user_aliases ADD COLUMN owner_id TEXT");
+    await pool.query("UPDATE user_aliases a SET owner_id = u.id FROM users u WHERE u.username = a.owner_username");
+  }
+  console.log("PostgreSQL ready");
 }
 
 const server = http.createServer(async (req, res) => {
@@ -496,7 +689,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && url.pathname === "/health") {
-      return sendJson(res, 200, { status: "ok", version: "4.6.0", smtp: !!mailer, online: clients.size });
+      return sendJson(res, 200, { status: "ok", version: "5.0.0", smtp: !!mailer, online: clients.size, calls: !!process.env.TURN_SECRET });
     }
 
     // Pulse Store: iOS installs only through a manifest fetched over HTTPS. The app itself is
@@ -521,39 +714,57 @@ const server = http.createServer(async (req, res) => {
 <key>title</key><string>${xml}</string></dict></dict></array></dict></plist>`);
     }
 
-    // POST /api/send-code (Yandex / Gmail SMTP 6-digit verification code + 60s rate limit)
-    if (req.method === "POST" && url.pathname === "/api/send-code") {
+    // POST /api/send-code (new account) and /api/reset-code (forgotten password): a 6-digit code by email
+    if (req.method === "POST" && (url.pathname === "/api/send-code" || url.pathname === "/api/reset-code")) {
       if (!mailer) return sendJson(res, 503, { error: "SMTP не настроен на сервере" });
+      const reset = url.pathname === "/api/reset-code";
       const body = await readJsonBody(req, SMALL_BODY);
       const email = String(body.email || "").trim().toLowerCase();
       if (!isEmail(email)) return sendJson(res, 400, { error: "Некорректный email" });
-      const existingEmail = await pool.query("SELECT id FROM users WHERE email = $1", [email]);
-      if (existingEmail.rows.length > 0) {
-        return sendJson(res, 409, { error: "Этот email уже зарегистрирован. Войдите в аккаунт." });
-      }
+      const known = (await pool.query("SELECT id FROM users WHERE email = $1", [email])).rows.length > 0;
+      if (!reset && (await isBanned(email))) return sendJson(res, 403, { error: BANNED, banned: true });
+      if (known && !reset) return sendJson(res, 409, { error: "Этот email уже зарегистрирован. Войдите в аккаунт." });
       const ipKey = `mail:${clientIp(req)}`;
       if (isBlocked(ipKey, 10)) return sendJson(res, 429, { error: "Слишком много запросов. Попробуйте позже." });
-      const lastSent = codeRateLimit.get(email) || 0;
-      if (Date.now() - lastSent < 60_000) {
+      const key = codeKey(reset, email);
+      if (Date.now() - (codeRateLimit.get(key) || 0) < 60_000) {
         return sendJson(res, 429, { error: "Подождите 60 секунд перед повторной отправкой кода" });
       }
-      codeRateLimit.set(email, Date.now());
+      codeRateLimit.set(key, Date.now());
       addFailure(ipKey, 60 * 60_000);
+      if (reset && !known) return sendJson(res, 200, { ok: true }); // does not tell strangers who has an account
       const code = String(crypto.randomInt(100000, 1000000));
-      emailCodes.set(email, { code, attempts: 0, expiresAt: Date.now() + 10 * 60 * 1000 });
-      try {
-        await mailer.sendMail({
+      emailCodes.set(key, { code, attempts: 0, expiresAt: Date.now() + 10 * 60 * 1000 });
+      const mail = mailer.sendMail({
         from: `"Pulse Messenger" <${process.env.SMTP_USER}>`,
         to: email,
-        subject: `Код подтверждения Pulse: ${code}`,
-        text: `Ваш код подтверждения для Pulse Messenger: ${code}\nКод действителен 10 минут.`
-        });
-      } catch (err) {
+        subject: reset ? `Новый пароль Pulse: ${code}` : `Код подтверждения Pulse: ${code}`,
+        text: reset
+          ? `Код для нового пароля Pulse: ${code}\nКод действителен 10 минут. Если это не ты, ничего не делай: пароль останется прежним.`
+          : `Ваш код подтверждения для Pulse Messenger: ${code}\nКод действителен 10 минут.`
+      }).catch((err) => {
         console.error("SMTP error:", err.code || "unknown");
-        codeRateLimit.delete(email);
-        emailCodes.delete(email);
-        return sendJson(res, 502, { error: "Не удалось отправить письмо. Попробуйте ещё раз." });
-      }
+        codeRateLimit.delete(key);
+        emailCodes.delete(key);
+        return false;
+      });
+      if (reset) return sendJson(res, 200, { ok: true }); // the same speed for known and unknown addresses
+      if ((await mail) === false) return sendJson(res, 502, { error: "Не удалось отправить письмо. Попробуйте ещё раз." });
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // POST /api/reset: a new password. Every device has to sign in again
+    if (req.method === "POST" && url.pathname === "/api/reset") {
+      const body = await readJsonBody(req, SMALL_BODY);
+      const email = String(body.email || "").trim().toLowerCase();
+      const password = String(body.password || "");
+      if (password.length < 6) return sendJson(res, 400, { error: "Пароль: минимум 6 символов" });
+      const key = codeKey(true, email);
+      if (!codeMatches(key, String(body.code || "").trim())) return sendJson(res, 400, { error: "Неверный или просроченный 6-значный код с почты" });
+      emailCodes.delete(key);
+      const q = await pool.query("UPDATE users SET password_hash = $1 WHERE email = $2 RETURNING id, username", [hashPassword(password), email]);
+      if (q.rows.length === 0) return sendJson(res, 400, { error: "Неверный или просроченный 6-значный код с почты" });
+      await endSessions(q.rows[0]);
       return sendJson(res, 200, { ok: true });
     }
 
@@ -571,26 +782,17 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: "Введите корректный email и пароль (минимум 6 символов)" });
       }
       if (mailer) {
-        const saved = emailCodes.get(email);
-        if (saved && saved.code !== code && ++saved.attempts >= 5) emailCodes.delete(email);
-        if (!saved || saved.code !== code || saved.expiresAt < Date.now()) {
-          return sendJson(res, 400, { error: "Неверный или просроченный 6-значный код с почты" });
-        }
+        if (!codeMatches(email, code)) return sendJson(res, 400, { error: "Неверный или просроченный 6-значный код с почты" });
       }
       if (!/^[a-z0-9_]{4,24}$/.test(username)) {
         return sendJson(res, 400, { error: "Недопустимый @юзернейм (4–24 символа: a-z, 0-9, _)" });
       }
-      const aliasCheck = await pool.query("SELECT owner_username FROM user_aliases WHERE alias = $1", [username]);
-      if (aliasCheck.rows.length > 0) {
-        return sendJson(res, 409, { error: "Этот @юзернейм уже занят" });
-      }
+      if (await isBanned(email)) return sendJson(res, 403, { error: BANNED, banned: true });
+      if (await nameTaken(username)) return sendJson(res, 409, { error: "Этот @юзернейм уже занят" });
 
       const id = crypto.randomUUID();
       const hash = hashPassword(password);
-      const verified = username === OWNER;
-      if (verified && (await pool.query("SELECT 1 FROM users WHERE verified")).rows.length > 0) {
-        return sendJson(res, 409, { error: "Этот @юзернейм уже занят" });
-      }
+      const verified = false; // no name gives any rights
 
       try {
         await pool.query(
@@ -602,7 +804,8 @@ const server = http.createServer(async (req, res) => {
       }
 
       emailCodes.delete(email); // the code is spent only once the account exists
-      const token = signToken({ id, username, email });
+      const sid = body.device ? await openSession(id, body.device, true, "") : "";
+      const token = newToken({ id, username, email }, sid);
       return sendJson(res, 200, {
         token,
         user: { id, email, username, display_name: displayName, bio: "", avatar: "⚡️", verified }
@@ -625,54 +828,65 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 401, { error: "Неверный email или пароль" });
       }
       const u = q.rows[0];
-      if (isPublicKey(body.public_key)) {
-        await pool.query("UPDATE users SET public_key = $1 WHERE id = $2", [body.public_key, u.id]);
+      if (await isBanned(u.email)) return sendJson(res, 403, { error: BANNED, banned: true });
+      const access = (await pool.query("SELECT role || ':' || seal AS access FROM admins WHERE user_id = $1", [u.id])).rows[0];
+      u.verified = roleOf(JWT_SECRET, u.id, access && access.access) === "owner";
+      const key = isPublicKey(body.public_key) ? body.public_key : "";
+      let sid = "", linked = true;
+      if (body.device) {
+        // The first device brings its key. The next ones wait until a device with the account key lets them in
+        linked = !u.public_key || u.public_key === key || ((await linkedDevices(u.id)).length === 0 && !Number(u.legacy_seen || 0));
+        sid = await openSession(u.id, body.device, linked, key);
+        if (linked) await claimWaiting(u, sid);
+        else tellDevices(u.username, { type: "link", id: sid, name: short(body.device.name, 60), key });
       }
-      const token = signToken({ id: u.id, username: u.username, email: u.email });
+      if (key && linked) await pool.query("UPDATE users SET public_key = $1 WHERE id = $2", [key, u.id]);
+      // An app before 7.0 replaces the key, so devices with the old one can no longer read anything
+      if (!body.device && key && key !== u.public_key) await endSessions(u);
+      const token = newToken(u, sid);
       return sendJson(res, 200, {
-        token,
+        token, linked,
         user: { id: u.id, email: u.email, username: u.username, display_name: u.display_name, bio: u.bio, avatar: u.avatar, verified: u.verified }
       });
     }
 
     // GET /api/users/search?q=... (global search across registered VPS users)
     if (req.method === "GET" && url.pathname === "/api/users/search") {
+      const viewer = await loadSession((req.headers.authorization || "").replace(/^Bearer\s+/i, ""));
       const qStr = (url.searchParams.get("q") || "").trim().replace(/^@/, "").toLowerCase();
       if (!qStr) return sendJson(res, 200, []);
       const q = await pool.query(
-        `SELECT DISTINCT u.username, u.display_name, u.bio, u.avatar, u.avatar_photo, u.verified, u.last_seen, u.public_key, u.color, u.proto,
-          COALESCE((SELECT array_agg(a.alias ORDER BY a.alias) FROM user_aliases a WHERE a.owner_username = u.username), ARRAY[]::TEXT[]) AS extra_usernames
+        `SELECT DISTINCT u.id, u.username, u.display_name, u.bio, u.avatar, u.avatar_photo, (SELECT w.role || ':' || w.seal FROM admins w WHERE w.user_id = u.id) AS access, u.last_seen, u.public_key, u.color, u.proto, u.badge,
+          COALESCE((SELECT array_agg(b.badge ORDER BY b.created_at) FROM user_badges b WHERE b.user_id = u.id), ARRAY[]::TEXT[]) AS badges,
+          COALESCE((SELECT array_agg(a.alias ORDER BY a.alias) FROM user_aliases a WHERE a.owner_id = u.id), ARRAY[]::TEXT[]) AS extra_usernames
          FROM users u
-         LEFT JOIN user_aliases a ON a.owner_username = u.username
-         WHERE u.username LIKE $1 OR lower(u.display_name) LIKE $1 OR a.alias LIKE $1
-         ORDER BY u.verified DESC, u.username ASC LIMIT 20`,
+         LEFT JOIN user_aliases a ON a.owner_id = u.id
+         WHERE u.username NOT LIKE '~%' AND (u.username LIKE $1 OR lower(u.display_name) LIKE $1 OR a.alias LIKE $1)
+         ORDER BY u.username ASC LIMIT 20`,
         [`%${qStr.replace(/[\\%_]/g, "\\$&")}%`]
       );
       const rows = q.rows.map((u) => ({
-        ...u,
-        is_online: liveSockets(u.username).length > 0,
-        last_seen: Number(u.last_seen || 0)
+        ...publicProfile(u, viewer)
       }));
       return sendJson(res, 200, rows);
     }
 
     // GET /api/user/:username (supports main username OR any alias in user_aliases + returns extra_usernames & avatar_photo)
     if (req.method === "GET" && url.pathname.startsWith("/api/user/")) {
+      const viewer = await loadSession((req.headers.authorization || "").replace(/^Bearer\s+/i, ""));
       const uname = cleanName(decodeURIComponent(url.pathname.slice("/api/user/".length)));
-      const aliasRow = await pool.query("SELECT owner_username FROM user_aliases WHERE alias = $1", [uname]);
-      const targetUser = aliasRow.rows.length > 0 ? aliasRow.rows[0].owner_username : uname;
+      const targetUser = (await resolveUser(uname)) || uname;
       const q = await pool.query(
-        `SELECT u.username, u.display_name, u.bio, u.avatar, u.avatar_photo, u.verified, u.public_key, u.last_seen, u.color, u.proto,
-          COALESCE((SELECT array_agg(a.alias ORDER BY a.alias) FROM user_aliases a WHERE a.owner_username = u.username), ARRAY[]::TEXT[]) AS extra_usernames
+        `SELECT u.id, u.username, u.display_name, u.bio, u.avatar, u.avatar_photo, (SELECT w.role || ':' || w.seal FROM admins w WHERE w.user_id = u.id) AS access, u.public_key, u.last_seen, u.color, u.proto, u.badge,
+          COALESCE((SELECT array_agg(b.badge ORDER BY b.created_at) FROM user_badges b WHERE b.user_id = u.id), ARRAY[]::TEXT[]) AS badges,
+          COALESCE((SELECT array_agg(a.alias ORDER BY a.alias) FROM user_aliases a WHERE a.owner_id = u.id), ARRAY[]::TEXT[]) AS extra_usernames
          FROM users u WHERE u.username = $1`,
         [targetUser]
       );
       if (q.rows.length === 0) return sendJson(res, 404, { error: "Not found" });
       const u = q.rows[0];
       return sendJson(res, 200, {
-        ...u,
-        is_online: liveSockets(u.username).length > 0,
-        last_seen: Number(u.last_seen || 0)
+        ...publicProfile(u, viewer)
       });
     }
 
@@ -687,9 +901,10 @@ const server = http.createServer(async (req, res) => {
         await pool.query("UPDATE users SET color = $1 WHERE id = $2", [body.color.toLowerCase(), session.id]);
       }
       // A phone whose encryption key changed publishes the new one without signing in again
-      if (isPublicKey(body.public_key)) {
+      if (isPublicKey(body.public_key) && session.linked && (await linkedDevices(session.id, session.sid)).length === 0) {
         await pool.query("UPDATE users SET public_key = $1 WHERE id = $2", [body.public_key, session.id]);
       }
+      if (typeof body.badge === "string") await pool.query("UPDATE users SET badge = $1 WHERE id = $2", [short(body.badge, 16), session.id]);
       if (body.display_name === undefined && !body.username) return sendJson(res, 200, { ok: true });
       const newUsername = body.username ? String(body.username).trim().replace(/^@/, "").toLowerCase() : null;
       const avatarPhoto = typeof body.avatar_photo === "string" ? body.avatar_photo : null;
@@ -697,25 +912,25 @@ const server = http.createServer(async (req, res) => {
       const about = [short(body.display_name, 64), short(body.bio, 500), short(body.avatar, 16) || "⚡️"];
       try {
         if (newUsername && /^[a-z0-9_]{4,24}$/.test(newUsername)) {
-          const aliasOwner = await pool.query("SELECT owner_username FROM user_aliases WHERE alias = $1", [newUsername]);
-          if (aliasOwner.rows.length > 0 && aliasOwner.rows[0].owner_username !== session.username) {
-            return sendJson(res, 409, { error: "Этот @юзернейм уже занят" });
-          }
           const renamed = newUsername !== session.username;
-          if (renamed && newUsername === OWNER) return sendJson(res, 409, { error: "Этот @юзернейм уже занят" });
+          if (renamed && (await nameTaken(newUsername, session.id))) return sendJson(res, 409, { error: "Этот @юзернейм уже занят" });
           await pool.query(
             "UPDATE users SET username = $1, display_name = $2, bio = $3, avatar = $4, avatar_photo = COALESCE($5, avatar_photo) WHERE id = $6",
             [newUsername, ...about, avatarPhoto, session.id]
           );
           if (renamed) {
+            await pool.query("DELETE FROM old_names WHERE name = $1", [newUsername]);
+            await pool.query(
+              "INSERT INTO old_names (name, user_id, until) VALUES ($1, $2, $3) ON CONFLICT (name) DO UPDATE SET user_id = $2, until = $3",
+              [session.username, session.id, Date.now() + NAME_REST_DAYS * 86400_000]
+            );
             // Aliases, waiting messages and open connections follow the account, not the old name
-            await pool.query("UPDATE user_aliases SET owner_username = $1 WHERE owner_username = $2", [newUsername, session.username]);
+            await pool.query("UPDATE user_aliases SET owner_username = $1 WHERE owner_id = $2", [newUsername, session.id]);
             await pool.query("UPDATE messages SET to_user = $1 WHERE to_user = ANY($2)", [userHash(newUsername), [userHash(session.username), session.username]]);
             await pool.query("UPDATE receipts SET to_user = $1 WHERE to_user = $2", [userHash(newUsername), userHash(session.username)]);
             for (const ws of clients.get(session.username) || []) ws.close(4001, "renamed");
           }
-          const newToken = signToken({ id: session.id, username: newUsername, email: session.email });
-          return sendJson(res, 200, { ok: true, token: newToken, username: newUsername });
+          return sendJson(res, 200, { ok: true, token: newToken({ ...session, username: newUsername }, session.sid), username: newUsername });
         } else {
           await pool.query(
             "UPDATE users SET display_name = $1, bio = $2, avatar = $3, avatar_photo = COALESCE($4, avatar_photo) WHERE id = $5",
@@ -757,10 +972,158 @@ const server = http.createServer(async (req, res) => {
       }
       if (!/^[A-Za-z0-9.-]{3,155}$/.test(String(topic)) || !/^[A-Z0-9]{10}$/.test(String(team))) return sendJson(res, 400, { error: "Bad app" });
       await pool.query(
-        "INSERT INTO push_tokens (token, user_id, topic, team, sandbox) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (token) DO UPDATE SET user_id = $2, topic = $3, team = $4, sandbox = $5",
-        [token, session.id, topic, team, sandbox === true]
+        "INSERT INTO push_tokens (token, user_id, topic, team, sandbox, session) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (token) DO UPDATE SET user_id = $2, topic = $3, team = $4, sandbox = $5, session = $6",
+        [token, session.id, topic, team, sandbox === true, session.sid]
       );
       return sendJson(res, 200, { ok: true, supported: apnsKeys.has(team) });
+    }
+
+    // --- Devices ---
+    if (url.pathname === "/api/session" || url.pathname.startsWith("/api/sessions")) {
+      if (!session) return sendJson(res, 401, { error: "Unauthorized" });
+      const id = url.pathname.split("/")[3] || "", action = url.pathname.split("/")[4] || "";
+      if (url.pathname === "/api/session" && req.method === "GET") {
+        const q = await pool.query("SELECT s.id, s.linked, s.link_box AS box, u.public_key AS key FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = $1", [session.sid]);
+        return sendJson(res, 200, q.rows[0] || { id: "", linked: true, box: "", key: "" });
+      }
+      // An app updated from 6.x turns its old token into a session and keeps its messages
+      if (url.pathname === "/api/session" && req.method === "POST") {
+        if (session.sid) return sendJson(res, 400, { error: "Bad request" });
+        const { device } = await readJsonBody(req, SMALL_BODY);
+        const sid = await openSession(session.id, device, true, "");
+        await claimWaiting(session, sid);
+        return sendJson(res, 200, { token: newToken(session, sid) });
+      }
+      // No other device at hand: this one starts with its own key and the others are signed out
+      if (url.pathname === "/api/session" && req.method === "PUT") {
+        const body = await readJsonBody(req, SMALL_BODY);
+        const limit = `replace:${session.id}`;
+        if (isBlocked(limit, 5)) return sendJson(res, 429, { error: "Слишком много попыток. Подожди 5 минут" });
+        const u = (await pool.query("SELECT password_hash FROM users WHERE id = $1", [session.id])).rows[0];
+        if (!verifyPassword(String(body.password || ""), u.password_hash)) { addFailure(limit); return sendJson(res, 403, { error: "Неверный пароль" }); }
+        if (!session.sid || !isPublicKey(body.public_key)) return sendJson(res, 400, { error: "Bad request" });
+        await pool.query("UPDATE users SET public_key = $1 WHERE id = $2", [body.public_key, session.id]);
+        await pool.query("UPDATE sessions SET linked = TRUE, link_box = '' WHERE id = $1", [session.sid]);
+        await endSessions(session, session.sid);
+        return sendJson(res, 200, { ok: true });
+      }
+      if (!session.linked && !(req.method === "DELETE" && id === session.sid)) return sendJson(res, 403, { error: "Сначала подтверди вход на другом устройстве" });
+      if (req.method === "GET" && !id) {
+        const q = await pool.query("SELECT id, name, platform, linked, link_key, seen_at FROM sessions WHERE user_id = $1 ORDER BY seen_at DESC", [session.id]);
+        const u = (await pool.query("SELECT legacy_seen FROM users WHERE id = $1", [session.id])).rows[0];
+        const live = new Set(liveSockets(session.username).map((ws) => ws.sid));
+        const list = q.rows.map((row) => ({ id: row.id, name: row.name, platform: row.platform, linked: row.linked, key: row.linked ? "" : row.link_key, seen: Number(row.seen_at), online: live.has(row.id), current: row.id === session.sid }));
+        if (Number(u.legacy_seen || 0) > 0) list.push({ id: "old", name: "Старая версия Pulse", platform: "", linked: true, key: "", seen: Number(u.legacy_seen), online: live.has(""), current: !session.sid });
+        return sendJson(res, 200, list);
+      }
+      if (req.method === "POST" && action === "approve") {
+        const { box } = await readJsonBody(req, SMALL_BODY);
+        if (typeof box !== "string" || !/^[A-Za-z0-9+/=]{40,4000}$/.test(box)) return sendJson(res, 400, { error: "Bad request" });
+        const q = await pool.query("UPDATE sessions SET linked = TRUE, link_box = $1, seen_at = $2 WHERE id = $3 AND user_id = $4 AND NOT linked RETURNING id", [box, Date.now(), id, session.id]);
+        if (q.rows.length === 0) return sendJson(res, 404, { error: "Этот вход уже закрыт" });
+        for (const ws of liveSockets(session.username)) if (ws.sid === id) { ws.linked = true; ws.send(JSON.stringify({ type: "linked" })); }
+        return sendJson(res, 200, { ok: true });
+      }
+      if (req.method === "DELETE" && !id) {
+        if (session.sid) { await endSessions(session, session.sid); return sendJson(res, 200, { ok: true }); }
+        return sendJson(res, 400, { error: "Обнови Pulse" });
+      }
+      if (req.method === "DELETE" && id === "old") {
+        await pool.query("UPDATE users SET tokens_after = $1, legacy_seen = 0 WHERE id = $2", [Date.now(), session.id]);
+        await pool.query("DELETE FROM messages WHERE to_user = ANY($1) AND device = ''", [[userHash(session.username), session.username]]);
+        closeSockets(session.username, (ws) => !ws.sid, "Вход завершён с другого устройства");
+        return sendJson(res, 200, { ok: true });
+      }
+      if (req.method === "DELETE") {
+        await pool.query("DELETE FROM sessions WHERE id = $1 AND user_id = $2", [id, session.id]);
+        const mine = [userHash(session.username), session.username];
+        if ((await linkedDevices(session.id)).length === 0) await pool.query("UPDATE messages SET device = '' WHERE to_user = ANY($1) AND device = $2", [mine, id]);
+        else await pool.query("DELETE FROM messages WHERE to_user = ANY($1) AND device = $2", [mine, id]);
+        await pool.query("DELETE FROM push_tokens WHERE user_id = $1 AND session = $2", [session.id, id]);
+        closeSockets(session.username, (ws) => ws.sid === id, "Вход завершён с другого устройства");
+        return sendJson(res, 200, { ok: true });
+      }
+      return sendJson(res, 404, { error: "Not found" });
+    }
+
+    // DELETE /api/account: everything about the person, at once. The name rests like after a rename
+    if (req.method === "DELETE" && url.pathname === "/api/account") {
+      if (!session) return sendJson(res, 401, { error: "Unauthorized" });
+      const limit = `delete:${session.id}`;
+      if (isBlocked(limit, 5)) return sendJson(res, 429, { error: "Слишком много попыток. Подожди 5 минут" });
+      const { password } = await readJsonBody(req, SMALL_BODY);
+      const u = (await pool.query("SELECT password_hash FROM users WHERE id = $1", [session.id])).rows[0];
+      if (!verifyPassword(String(password || ""), u.password_hash)) { addFailure(limit); return sendJson(res, 403, { error: "Неверный пароль" }); }
+      const files = await pool.query("SELECT id FROM files WHERE owner = $1", [session.id]);
+      const to = [userHash(session.username), session.username];
+      await pool.query("DELETE FROM messages WHERE to_user = ANY($1)", [to]);
+      await pool.query("DELETE FROM receipts WHERE to_user = $1", [to[0]]);
+      await pool.query("DELETE FROM user_aliases WHERE owner_id = $1", [session.id]);
+      await pool.query("DELETE FROM old_names WHERE user_id = $1", [session.id]);
+      await pool.query("DELETE FROM users WHERE id = $1", [session.id]);
+      await pool.query("INSERT INTO old_names (name, user_id, until) VALUES ($1, '', $2) ON CONFLICT (name) DO UPDATE SET user_id = '', until = $2", [session.username, Date.now() + NAME_REST_DAYS * 86400_000]);
+      for (const f of files.rows) await fs.promises.rm(path.join(FILES_DIR, f.id), { recursive: true, force: true });
+      closeSockets(session.username, () => true, "Аккаунт удалён");
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // PUT /api/badges and /api/aliases {username, badge | alias, on}: only admins of Pulse
+    if (req.method === "PUT" && (url.pathname === "/api/badges" || url.pathname === "/api/aliases")) {
+      if (!session) return sendJson(res, 401, { error: "Unauthorized" });
+      if (!session.role || !session.sid || !session.linked) return sendJson(res, 403, { error: "Нет доступа" });
+      const body = await readJsonBody(req, SMALL_BODY);
+      const name = await resolveUser(cleanName(body.username));
+      if (!name) return sendJson(res, 404, { error: "Пользователь не найден" });
+      const user = (await pool.query("SELECT id FROM users WHERE username = $1", [name])).rows[0];
+      try {
+        if (url.pathname === "/api/badges") await setBadge(pool, user.id, body.badge, body.on === true);
+        else await setAlias(pool, { id: user.id, username: name }, cleanName(body.alias), body.on === true, (alias) => !RESERVED.has(alias) && nameTaken(alias));
+      } catch (e) {
+        if (e.code) throw e; // the database, not the request
+        return sendJson(res, 409, { error: e.message });
+      }
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // /api/bans, only for admins. PUT {username, id} bans, GET lists, DELETE {id} lifts
+    if (url.pathname === "/api/bans") {
+      if (!session) return sendJson(res, 401, { error: "Unauthorized" });
+      if (!session.role || !session.sid || !session.linked) return sendJson(res, 403, { error: "Нет доступа" });
+      if (req.method === "GET") {
+        const q = await pool.query("SELECT user_id AS id, username, created_at AS at FROM bans ORDER BY created_at DESC", []);
+        return sendJson(res, 200, q.rows);
+      }
+      const body = await readJsonBody(req, SMALL_BODY);
+      if (req.method === "PUT") {
+        // Both, so that a profile opened before a rename cannot hit somebody else
+        const q = await pool.query("SELECT id, username, email, EXISTS (SELECT 1 FROM admins w WHERE w.user_id = users.id) AS admin FROM users WHERE id = $1 AND username = $2", [String(body.id || ""), cleanName(body.username)]);
+        if (q.rows.length === 0) return sendJson(res, 404, { error: "Пользователь не найден. Открой профиль заново" });
+        if (q.rows[0].admin) return sendJson(res, 403, { error: "Админа заблокировать нельзя" });
+        await ban(q.rows[0], session.id);
+        return sendJson(res, 200, { ok: true });
+      }
+      if (req.method === "DELETE") {
+        const q = await pool.query("DELETE FROM bans WHERE user_id = $1 RETURNING username", [String(body.id || "")]);
+        if (q.rows.length === 0) return sendJson(res, 404, { error: "Не найдено" });
+        const old = q.rows[0].username; // comes back if nobody took it
+        const username = (await nameTaken(old)) ? `user_${crypto.randomBytes(5).toString("hex")}` : old;
+        await pool.query("UPDATE users SET username = $1 WHERE id = $2", [username, String(body.id)]);
+        return sendJson(res, 200, { ok: true, username });
+      }
+      return sendJson(res, 404, { error: "Not found" });
+    }
+
+    // GET /api/turn: one-day access to our relay for calls. The relay sees only encrypted sound
+    if (req.method === "GET" && url.pathname === "/api/turn") {
+      if (!session) return sendJson(res, 401, { error: "Unauthorized" });
+      const host = process.env.TURN_HOST;
+      if (!process.env.TURN_SECRET || !host) return sendJson(res, 200, { servers: [] });
+      const user = `${Math.floor(Date.now() / 1000) + 86400}:${userHash(session.id)}`;
+      const credential = crypto.createHmac("sha1", process.env.TURN_SECRET).update(user).digest("base64");
+      return sendJson(res, 200, { servers: [
+        { urls: [`stun:${host}:3478`] },
+        { urls: [`turn:${host}:3478?transport=udp`, `turn:${host}:3478?transport=tcp`], username: user, credential }
+      ] });
     }
 
     // PUT and GET /api/files/:id/:piece, DELETE /api/files/:id
@@ -773,24 +1136,24 @@ const server = http.createServer(async (req, res) => {
     // POST /api/messages/send — stored before the reply; "delivered" arrives later as an ack event
     if (req.method === "POST" && url.pathname === "/api/messages/send") {
       if (!session) return sendJson(res, 401, { error: "Unauthorized" });
-      const id = await sendMessage(session.username, await readJsonBody(req));
+      const id = await sendMessage(session, await readJsonBody(req));
       return sendJson(res, 200, { ok: true, id, delivered: false });
     }
 
     // GET /api/messages/pending?ack=1 — new apps confirm with POST /api/messages/ack
     if (req.method === "GET" && url.pathname === "/api/messages/pending") {
       if (!session) return sendJson(res, 401, { error: "Unauthorized" });
-      const out = await pendingFor(session.username);
+      const out = await pendingFor(session);
       if (url.searchParams.get("ack") !== "1") {
         const ids = out.map((m) => m.id);
-        res.on("finish", () => confirmDelivery(session.username, ids).catch((e) => console.error("Ack error:", e.message)));
+        res.on("finish", () => confirmDelivery(session, ids).catch((e) => console.error("Ack error:", e.message)));
       }
       return sendJson(res, 200, out);
     }
 
     if (req.method === "POST" && url.pathname === "/api/messages/ack") {
       if (!session) return sendJson(res, 401, { error: "Unauthorized" });
-      await confirmDelivery(session.username, (await readJsonBody(req)).ids);
+      await confirmDelivery(session, (await readJsonBody(req)).ids);
       return sendJson(res, 200, { ok: true });
     }
 
@@ -829,33 +1192,59 @@ function dropSocket(ws) {
   }
 }
 
+// A call is agreed inside encrypted envelopes that are never stored. "reached" tells the caller whether a phone got it
+async function relayCall(ws, me, msg) {
+  const call = typeof msg.call === "string" && /^[\w-]{8,64}$/.test(msg.call) ? msg.call : "";
+  if (!call || !me.linked || typeof msg.payload !== "string" || msg.payload.length > CALL_SIZE) return;
+  const rate = `call:${me.id}`;
+  if (isBlocked(rate, 600)) return;
+  addFailure(rate, 60_000);
+  const target = await resolveUser(cleanName(msg.to));
+  const sockets = (target ? liveSockets(target) : []).filter((peer) => peer !== ws && peer.linked && peer.calls);
+  for (const peer of sockets) peer.send(JSON.stringify({ type: "call", from: me.username, call, payload: msg.payload }));
+  if (ws.readyState === 1) ws.send(JSON.stringify({ type: "call_state", call, reached: sockets.length > 0 }));
+}
+
 async function handleSocketMessage(ws, msg) {
   if (msg.type === "auth") {
     const session = await loadSession(String(msg.token || ""));
     if (!session) {
-      ws.send(JSON.stringify({ type: "auth_error", error: "Invalid or missing JWT token" }));
+      // A phone that was offline during a ban learns the reason now
+      const t = verifyToken(String(msg.token || ""));
+      const banned = !!t && (await pool.query("SELECT 1 FROM bans WHERE user_id = $1", [String(t.id)])).rows.length > 0;
+      ws.send(JSON.stringify({ type: "auth_error", error: banned ? BANNED : "Invalid or missing JWT token", banned }));
       return ws.close();
     }
     if (ws.readyState !== 1) return;
     dropSocket(ws);
     ws.user = session.username;
+    ws.userId = session.id;
+    ws.sid = session.sid;
+    ws.linked = session.linked;
     ws.wantsAck = msg.ack === 1;
     ws.wantsFail = msg.fail === 1;
+    ws.calls = msg.proto === 3;
     // Tells peers which message formats the most recently used app understands
-    await pool.query("UPDATE users SET proto = $1 WHERE id = $2", [ws.wantsAck ? 2 : 1, session.id]);
+    const proto = session.sid && msg.proto === 3 ? 3 : ws.wantsAck ? 2 : 1;
+    if (session.linked) await pool.query("UPDATE users SET proto = $1 WHERE id = $2", [proto, session.id]);
+    if (session.sid) await pool.query("UPDATE sessions SET seen_at = $1 WHERE id = $2", [Date.now(), session.sid]);
+    else await pool.query("UPDATE users SET legacy_seen = $1 WHERE id = $2", [Date.now(), session.id]);
     if (ws.readyState !== 1) return;
     if (!clients.has(ws.user)) clients.set(ws.user, new Set());
     clients.get(ws.user).add(ws);
-    ws.send(JSON.stringify({ type: "auth_ok", username: ws.user }));
-    pushMessages(ws, await pendingFor(ws.user));
+    ws.send(JSON.stringify({ type: "auth_ok", username: ws.user, linked: ws.linked }));
+    if (!ws.linked) return;
+    pushMessages(ws, await pendingFor(session));
     const done = await pool.query("DELETE FROM receipts WHERE to_user = $1 AND (NOT failed OR $2) RETURNING id, failed", [userHash(ws.user), ws.wantsFail]);
     for (const row of done.rows) ws.send(JSON.stringify({ type: "ack", id: row.id, delivered: !row.failed, failed: row.failed }));
     return;
   }
   if (!ws.user) return;
-  if (msg.type === "ack") return confirmDelivery(ws.user, msg.ids);
+  const me = { id: ws.userId, username: ws.user, sid: ws.sid, linked: ws.linked };
+  if (msg.type === "ack") return confirmDelivery(me, msg.ids);
+  if (msg.type === "call") return relayCall(ws, me, msg);
   if (msg.type === "msg") {
-    const id = await sendMessage(ws.user, msg);
+    const id = await sendMessage(me, msg);
     return ws.send(JSON.stringify({ type: "ack", id, delivered: false }));
   }
   if (msg.type === "typing") {
@@ -866,6 +1255,8 @@ async function handleSocketMessage(ws, msg) {
 
 wss.on("connection", (ws) => {
   ws.user = null;
+  ws.sid = "";
+  ws.linked = false;
   ws.wantsAck = false;
   ws.wantsFail = false;
   ws.isAlive = true;
@@ -878,7 +1269,7 @@ wss.on("connection", (ws) => {
     const ids = ws.pendingPongs.get(tag);
     if (!ids || !ws.user) return;
     ws.pendingPongs.delete(tag);
-    confirmDelivery(ws.user, ids).catch((e) => console.error("Ack error:", e.message));
+    confirmDelivery({ id: ws.userId, username: ws.user, sid: ws.sid, linked: ws.linked }, ids).catch((e) => console.error("Ack error:", e.message));
   });
   ws.on("message", async (raw) => {
     try {
@@ -910,7 +1301,7 @@ initDB().then(() => {
   fs.mkdirSync(FILES_DIR, { recursive: true });
   sweep();
   setInterval(sweep, Number(process.env.SWEEP_MS || 3600_000)).unref();
-  server.listen(PORT, () => console.log(`Pulse Online Server v4.0 listening on :${PORT}`));
+  server.listen(PORT, () => console.log(`Pulse server listening on :${PORT}`));
 }).catch((e) => {
   console.error("DB init failed:", e.message);
   process.exit(1);
