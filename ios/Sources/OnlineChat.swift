@@ -61,6 +61,7 @@ extension MeshManager {
             self?.countDevices()
             self?.resendUnsent()
             self?.resumeTransfers()
+            self?.findRenamed()
             PushManager.shared.start()
         }
         onlineRelay.onMessageReceived = { [weak self] id, from, body in self?.receiveOnline(id: id, from: from, body: body) }
@@ -107,6 +108,62 @@ extension MeshManager {
                 next(ready)
             }
             self.keyWaiters[username] = nil
+            if let profile = profile, profile.username != username { self.joinRenamed() }
+        }
+    }
+
+    /// Two chats with one key may be one person who took another name: ask the server where the names lead
+    func findRenamed() {
+        let names = rooms.compactMap { peerUsername($0.id) }.filter { !Self.isGroupKey($0) && profiles[$0]?.public_key?.isEmpty == false }
+        for same in Dictionary(grouping: names, by: { profiles[$0]?.public_key }).values where same.count > 1 {
+            same.forEach { withPeer($0, refresh: true) { _ in } }
+        }
+    }
+
+    /// The server says whose the old name was, the key says that it is the same person. Then both chats become one
+    func joinRenamed() {
+        for room in rooms {
+            guard let old = peerUsername(room.id), !Self.isGroupKey(old), let person = profiles[old], let key = person.public_key, !key.isEmpty else { continue }
+            let new = person.username
+            guard !new.isEmpty, new != old, new != myUsername else { continue }
+            if let other = profiles[new]?.public_key, !other.isEmpty, other != key { continue }
+            if activeChatId == room.id { continue } // tried again when the chat closes
+            let calls = CallCenter.shared, before = messagesByChat[room.id] ?? []
+            if inFlight.contains(old) || calls.isBusy && calls.user == old || before.contains(where: { transferTasks[$0.id] != nil }) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.joinRenamed() }
+                continue
+            }
+            if profiles[new] == nil { profiles[new] = person }
+            _ = crypto.deriveSharedKey(peerId: new, remotePublicKeyBase64: key)
+            let chatId = openOnlineChat(username: new).id
+            var known = Set<String>()
+            messagesByChat[chatId] = (before + (messagesByChat[chatId] ?? [])).filter { known.insert($0.id).inserted }.map { msg in
+                var moved = msg
+                moved.chatId = chatId
+                if msg.senderId == room.id { moved.senderId = chatId }
+                return moved
+            }.sorted { $0.timestamp < $1.timestamp }
+            messagesByChat[room.id] = nil
+            if let i = rooms.firstIndex(where: { $0.id == chatId }) {
+                rooms[i].unread = (rooms[i].unread ?? 0) + (room.unread ?? 0)
+                if room.pinned == true { rooms[i].pinned = true }
+                rooms[i].draft = rooms[i].draft ?? room.draft
+                rooms[i].pinnedId = rooms[i].pinnedId ?? room.pinnedId
+            }
+            rooms.removeAll { $0.id == room.id }
+            outbox = outbox.map { item in
+                var envelope = item.envelope
+                if envelope.to == old { envelope.to = new }
+                return OutboxItem(id: item.id, to: item.to == old ? new : item.to, envelope: envelope, chat: item.chat == room.id ? chatId : item.chat)
+            }
+            if isMuted(old) { setMuted(false, old); setMuted(true, new) }
+            if isBlocked(old) { setBlocked(false, old); setBlocked(true, new) }
+            for group in rooms.compactMap({ peerUsername($0.id) }) where Self.isGroupKey(group) { memberRenamed(old, to: new, group) }
+            profiles[old] = nil // somebody else may take the name one day
+            profileLoadedAt[old] = nil
+            addNote(chatId, "@\(old) теперь @\(new)")
+            saveHistory(now: true)
+            pump(new)
         }
     }
 
@@ -451,7 +508,10 @@ extension MeshManager {
 
     private func deliver(_ msg: ChatMessage, from: String, key: String) {
         let group = Self.isGroupKey(key)
-        if !group { _ = openOnlineChat(username: key) }
+        if !group, !rooms.contains(where: { $0.id == msg.chatId }) {
+            _ = openOnlineChat(username: key)
+            DispatchQueue.main.async { self.findRenamed() }
+        }
         let isNew = !(messagesByChat[msg.chatId] ?? []).contains { $0.id == msg.id }
         appendMessage(msg)
         guard isNew, !msg.isFromMe else { return }

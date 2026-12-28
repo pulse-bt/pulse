@@ -299,5 +299,20 @@ class ChatTest {
         main { Dust.speed = 1f }
         wait("удаление", 5) { store.messages[bot]!!.none { it.id == gone.id } }
         assertTrue(main { !store.mediaFile(gone.id).exists() })
+
+        // Somebody takes another name: the chat stays one, with everything in it
+        tap("Назад")
+        val before = main { store.setMuted(bot, true); store.messages[bot]!!.map { it.id } }
+        main { store.sendText(bot, "/имя echobot2", 0, null) }
+        wait("один чат после смены юза") { store.room(bot) == null && store.messages["echobot2"].orEmpty().any { !it.mine && it.text == "/имя echobot2" } }
+        main {
+            assertTrue(store.messages["echobot2"]!!.map { it.id }.containsAll(before))
+            assertTrue(store.isMuted("echobot2") && !store.isMuted(bot))
+            assertTrue("echobot2" in store.room(trip)!!.members && bot !in store.room(trip)!!.members)
+            store.sendText("echobot2", "после смены", 0, null)
+        }
+        wait("ответ под новым юзом") { store.messages["echobot2"]!!.any { !it.mine && it.text == "после смены" } && store.room(bot) == null }
+        Thread.sleep(1_000)
+        shot("renamed")
     }
 }

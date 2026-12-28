@@ -39,8 +39,8 @@ enum TTLOption: Int, CaseIterable, Identifiable, Codable {
 
 struct ChatMessage: Identifiable, Hashable, Codable {
     let id: String
-    let chatId: String
-    let senderId: String
+    var chatId: String
+    var senderId: String
     let senderName: String
     var text: String
     let imageData: Data?

@@ -237,5 +237,20 @@ final class ChatTests: XCTestCase {
         XCTAssertFalse(gone.map { FileManager.default.fileExists(atPath: $0.path) } ?? true)
         await withCheckedContinuation { done in mesh.saveHistory(now: true) { _ in done.resume() } }
         XCTAssertNotNil(MeshManager().messagesByChat[chat]?.last { !$0.isFromMe && $0.kind == "circle" }?.localFile)
+
+        // Somebody takes another name: the chat stays one, with everything in it
+        let before = Set((mesh.messagesByChat[chat] ?? []).map(\.id)), next = "online_echobot2"
+        mesh.setMuted(true, "echobot")
+        mesh.sendText("/имя echobot2", in: chat)
+        try await wait("один чат после смены юза") {
+            !mesh.rooms.contains { $0.id == chat } && mesh.messagesByChat[next]?.contains { !$0.isFromMe && $0.text == "/имя echobot2" } == true
+        }
+        XCTAssertTrue(before.isSubset(of: Set((mesh.messagesByChat[next] ?? []).map(\.id))))
+        XCTAssertTrue(mesh.messagesByChat[next]?.allSatisfy { $0.chatId == next } == true)
+        XCTAssertTrue(mesh.isMuted("echobot2") && !mesh.isMuted("echobot"))
+        mesh.sendText("после смены", in: next)
+        try await wait("ответ под новым юзом") { mesh.messagesByChat[next]?.contains { !$0.isFromMe && $0.text == "после смены" } == true }
+        XCTAssertFalse(mesh.rooms.contains { $0.id == chat })
+        mesh.setMuted(false, "echobot2")
     }
 }

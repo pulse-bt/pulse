@@ -51,7 +51,7 @@ final class MeshManager: NSObject, ObservableObject {
     @Published var myBadge: Badge?
     var onSignedOn: (() -> Void)?
     var transferTasks: [String: Task<Void, Never>] = [:]
-    var activeChatId: String?
+    var activeChatId: String? { didSet { if activeChatId == nil { DispatchQueue.main.async { self.joinRenamed() } } } }
     var outbox: [OutboxItem] = []
     var profileLoadedAt: [String: Date] = [:]
     var keyWaiters: [String: [(Bool) -> Void]] = [:]

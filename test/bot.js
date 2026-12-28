@@ -47,20 +47,28 @@ async function handle(m) {
     for (let i = 0; i < total; i++) await api("PUT", `/api/files/${env.f.id}/${i}`, null, seal(fresh, data.subarray(i * PIECE, (i + 1) * PIECE), `${i}/${total}`));
   }
   delete env.r;
+  if (env.k === "text" && env.x.startsWith("/имя ")) { // takes another name and answers under it
+    token = (await (await api("PUT", "/api/profile", { username: env.x.slice(5), display_name: "Аня" })).json()).token;
+    await new Promise((done) => setTimeout(done, 1500)); // the server closes the old connection
+  }
   await api("POST", "/api/messages/send", { id: crypto.randomUUID(), to: m.from, payload: "E2E2:" + seal(key, Buffer.from(JSON.stringify(env))).toString("base64"), notify: 1 });
   console.log("echoed", env.k);
 }
 
 (async () => {
   token = (await (await api("POST", "/api/register", { email: "bot@x.test", password: "secret1", username: "echobot", display_name: "Аня", public_key: pub, device: { name: "Бот", platform: "node" } })).json()).token;
-  const ws = new WebSocket("ws://127.0.0.1:8080/ws");
-  ws.on("open", () => ws.send(JSON.stringify({ type: "auth", token, ack: 1, fail: 1, proto: 3 })));
+  let ws;
   // Signals have to stay in order, while the keys are asked from the server
   let out = Promise.resolve(), into = Promise.resolve();
   const signal = require("./caller")((user, call, s) => {
     out = out.then(async () => ws.send(JSON.stringify({ type: "call", to: user, call, payload: "E2E2:" + seal(await keyOf(user), Buffer.from(JSON.stringify(s))).toString("base64") })))
       .catch((e) => console.log("CALL ERROR", e.message));
   });
+  const connect = () => {
+  ws = new WebSocket("ws://127.0.0.1:8080/ws");
+  ws.on("open", () => ws.send(JSON.stringify({ type: "auth", token, ack: 1, fail: 1, proto: 3 })));
+  ws.on("error", () => {});
+  ws.on("close", () => setTimeout(connect, 500));
   ws.on("message", (raw) => {
     const m = JSON.parse(raw);
     if (m.type === "call") into = into.then(async () => {
@@ -72,4 +80,6 @@ async function handle(m) {
     ws.send(JSON.stringify({ type: "ack", ids: [m.id] }));
     handle(m).catch((e) => console.log("ERROR", e.message));
   });
+  };
+  connect();
 })();

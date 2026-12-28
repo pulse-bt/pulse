@@ -151,6 +151,10 @@ class ChatStore(
 
     /** The chat on screen, if any */
     var active: String? = null
+        set(value) {
+            field = value
+            if (value == null) main.post(::joinRenamed)
+        }
     var foreground = false
 
     private val outbox = mutableListOf<OutboxItem>()
@@ -174,6 +178,7 @@ class ChatStore(
             rooms.filter { isGroup(it.user) }.forEach { room -> messages[room.user]?.filter { it.mine && it.status == Status.SENDING && it.ready }?.forEach { sendToGroup(room.user, it) } }
             (rooms.map { it.user } + outbox.map { it.to }).toSet().forEach(::pump)
             resumeTransfers()
+            findRenamed()
         }
         relay.onMessage = ::receive
         relay.onDelivered = { raise(listOf(it), Status.DELIVERED, null) }
@@ -503,8 +508,54 @@ class ChatStore(
                 save()
             }
             waiters.remove(user)?.forEach { it(crypto.hasKey(key), reached) }
+            if (profile != null && profile.username != user) joinRenamed()
         }
     }
+
+    /** Two chats with one key may be one person who took another name: ask the server where the names lead */
+    private fun findRenamed() = rooms.map { it.user }.filter { it != SAVED && !isGroup(it) && !people[it]?.publicKey.isNullOrEmpty() }
+        .groupBy { people[it]!!.publicKey }.values.filter { it.size > 1 }.flatten().forEach { withPeer(it, refresh = true) }
+
+    /** The server says whose the old name was, the key says that it is the same person. Then both chats become one */
+    private fun joinRenamed() {
+        for (room in rooms.toList()) {
+            val old = room.user
+            val person = people[old] ?: continue
+            val new = person.username
+            if (old == SAVED || isGroup(old) || new.isEmpty() || new == old || new == username || person.publicKey.isNullOrEmpty()) continue
+            if (people[new]?.publicKey.let { !it.isNullOrEmpty() && it != person.publicKey }) continue
+            if (active == old) continue // tried again when the chat closes
+            if (old in busy || Calls.busy && Calls.user == old || messages[old].orEmpty().any { it.id in transfers }) {
+                main.removeCallbacks(joinLater)
+                main.postDelayed(joinLater, 3_000)
+                continue
+            }
+            if (people[new] == null) people[new] = person
+            crypto.deriveSharedKey("online:$new", person.publicKey)
+            messages[new] = (messages.remove(old).orEmpty() + messages[new].orEmpty()).distinctBy { it.id }.sortedBy { it.time }
+            val there = room(new)
+            val whole = (there ?: room.copy(user = new)).copy(
+                updated = maxOf(room.updated, there?.updated ?: 0), unread = room.unread + (there?.unread ?: 0), pinned = room.pinned || there?.pinned == true,
+                draft = there?.draft?.ifEmpty { null } ?: room.draft, pinnedId = there?.pinnedId ?: room.pinnedId
+            )
+            rooms.removeAll { it.user == old || it.user == new }
+            rooms.add(whole)
+            outbox.replaceAll { item ->
+                if (item.envelope.str("to") == old) item.envelope.put("to", new)
+                OutboxItem(item.id, if (item.to == old) new else item.to, item.envelope, if (item.chat == old) new else item.chat)
+            }
+            if (isMuted(old)) { setMuted(old, false); setMuted(new, true) }
+            if (isBlocked(old)) { setBlocked(old, false); setBlocked(new, true) }
+            rooms.filter { isGroup(it.user) }.forEach { memberRenamed(old, new, it.user) }
+            people.remove(old) // somebody else may take the name one day
+            loadedAt.remove(old)
+            notifications.cancel(old, 1)
+            note(new, "@$old теперь @$new")
+            save(now = true)
+            pump(new)
+        }
+    }
+    private val joinLater = Runnable { joinRenamed() }
 
     /** A line of the app itself in the middle of a chat */
     private fun note(user: String, text: String) = add(user, OnlineMessage(UUID.randomUUID().toString(), false, "", "note", text, System.currentTimeMillis(), Status.READ))
@@ -1130,7 +1181,10 @@ class ChatStore(
                 val sticker = if (kind == "sticker") env.optInt("s", -1) else -1
                 val options = if (kind == "poll") env.texts("o").take(10).map { it.take(100) } else emptyList()
                 val known = kind == "call" || options.size >= 2 || kind == "text" || kind == "photo" || kind == "voice" || info != null || sticker in Sticker.all.indices || kind == "sticker" && env.optBoolean("own")
-                if (!group) open(key)
+                if (!group && room(key) == null) {
+                    open(key)
+                    main.post(::findRenamed)
+                }
                 val msg = OnlineMessage(
                     id = if (own) env.str("mid") ?: id else id, mine = own, author = name(from), sender = from, keep = group || own || env.optInt("kp") == 1, options = options, kind = if (known) kind else "text",
                     text = when (kind) {
