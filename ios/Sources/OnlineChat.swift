@@ -263,7 +263,7 @@ extension MeshManager {
 
     private func envelope(for msg: ChatMessage) -> Envelope {
         var env = Envelope(k: "text", x: msg.text)
-        if let image = msg.imageData { env = Envelope(k: "photo", d: image.base64EncodedString()) }
+        if let image = msg.imageData { env = Envelope(k: "photo", x: msg.caption, d: image.base64EncodedString()) }
         if let audio = msg.audioData {
             env = Envelope(k: "voice", d: audio.base64EncodedString(), dur: msg.duration, w: msg.waveform)
         }
@@ -473,7 +473,7 @@ extension MeshManager {
             }
             var msg = ChatMessage(
                 id: own ? env.mid ?? id : id, chatId: chatId, senderId: own ? myId : group ? from : chatId, senderName: own ? myName : profiles[from]?.display_name ?? "@\(from)",
-                text: env.k == "photo" ? "Фото" : env.k == "voice" ? "Голосовое сообщение" : title ?? env.x ?? "Сообщение из новой версии Pulse. Обнови приложение.",
+                text: env.k == "photo" ? env.x.flatMap { $0.isEmpty ? nil : $0 } ?? "Фото" : env.k == "voice" ? "Голосовое сообщение" : title ?? env.x ?? "Сообщение из новой версии Pulse. Обнови приложение.",
                 imageData: env.k == "photo" || ownSticker ? media : nil, audioData: env.k == "voice" ? media : nil,
                 timestamp: Date(), isFromMe: own, status: own ? .sent : .delivered, ttlSeconds: ttl,
                 expiresAt: ttl > 0 ? Date().addingTimeInterval(TimeInterval(ttl)) : nil

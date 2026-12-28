@@ -109,6 +109,12 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(Walls.shared.of("online_other").kind, "tone")
         try await shot(WallSheet(chat: chat, tone: mesh.tone("echobot")), "walls")
 
+        // The caption travels with the photo
+        let snap = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 40)).image { UIColor.red.setFill(); $0.fill(CGRect(x: 0, y: 0, width: 40, height: 40)) }.pngData()!
+        mesh.sendPhoto(snap, in: chat, ttl: .off, caption: "На даче")
+        XCTAssertEqual(mesh.messagesByChat[chat]?.last?.caption, "На даче")
+        try await wait("подпись назад") { mesh.messagesByChat[chat]?.contains { !$0.isFromMe && $0.caption == "На даче" } == true }
+
         // Polls, votes and pins
         mesh.sendPoll("Куда идём?", ["В кино", "В парк"], in: chat)
         try await wait("опрос назад") { back("poll")?.options?.count == 2 }

@@ -118,6 +118,13 @@ class ChatTest {
             assertEquals("tone", Walls.of(app, "other").kind)
         }
 
+        // The caption travels with the photo
+        val snap = java.io.ByteArrayOutputStream().also { photo.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray()
+        main { store.sendPhoto(bot, snap, 0, null, "На даче") }
+        wait("подпись назад") { back("photo")?.caption == "На даче" }
+        assertTrue(OnlineMessage("e", true, "", "text", "👍🏽🔥", 0, Status.SENT).largeEmoji)
+        assertTrue(!OnlineMessage("e", true, "", "text", "Да 🔥", 0, Status.SENT).largeEmoji)
+
         // Polls, votes, pins and links
         main { store.sendPoll(bot, "Куда идём?", listOf("В кино", "В парк")) }
         wait("опрос назад") { back("poll")?.options?.size == 2 }

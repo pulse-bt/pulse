@@ -50,7 +50,11 @@ struct ChatView: View {
         return searching && !q.isEmpty ? all.filter { $0.text.localizedCaseInsensitiveContains(q) } : all
     }
 
-    @State private var scroll = ChatScroll()
+    @StateObject private var scroll = ChatScroll()
+    @State private var fresh = 0 // came while older messages were on the screen
+    @State private var total = 0
+    @State private var photos: [Data] = [] // chosen, waiting for a caption
+    @State private var selecting: ChatMessage?
     @StateObject private var hold = CircleHold()
     @State private var pins = 1
     @State private var wasTyped = false // the microphone and the arrow are one icon that turns
@@ -82,6 +86,7 @@ struct ChatView: View {
                             onDelete: { deleting = msg },
                             onPhoto: { focused = false; photo = msg },
                             onOpen: { open(msg) },
+                            onSelect: { selecting = msg },
                             onQuote: { id in withAnimation { proxy.scrollTo(id, anchor: .center) } }
                         )
                         }
@@ -117,6 +122,20 @@ struct ChatView: View {
                 Color.clear.frame(height: 1).id("end").background(ScrollFinder(scroll: scroll))
             }
             .scrollDismissesKeyboard(.interactively)
+            .overlay(alignment: .bottomTrailing) {
+                if scroll.away {
+                    Button { withAnimation(.soft(0.3)) { proxy.scrollTo("end", anchor: .bottom) } } label: {
+                        GlassIcon(system: "chevron.down", tint: tone.text)
+                            .overlay(alignment: .top) {
+                                if fresh > 0 { Text("\(fresh)").font(.caption.weight(.semibold)).monospacedDigit().foregroundColor(.white).padding(.horizontal, 6).frame(minWidth: 20, minHeight: 20).background(tone.fill, in: Capsule()).offset(y: -10) }
+                            }
+                    }
+                    .buttonStyle(.plain).padding(.trailing, 12).padding(.bottom, 8).transition(.opacity)
+                    .accessibilityLabel(fresh > 0 ? "Вниз, новых сообщений: \(fresh)" : "Вниз")
+                }
+            }
+            .animation(.soft(0.2), value: scroll.away)
+            .onChange(of: scroll.away) { if !$0 { fresh = 0 } }
             .background { WallView(wall: wall, tone: tone).ignoresSafeArea() }
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
@@ -130,6 +149,10 @@ struct ChatView: View {
                 scroll.hold(1.5)
             }
             .onChange(of: mesh.messagesByChat[chatId]?.last?.id) { _ in
+                let list = mesh.messagesByChat[chatId] ?? []
+                defer { total = list.count }
+                // Reading older messages goes on undisturbed
+                if scroll.away, list.last?.isFromMe != true { if list.count > total { fresh += 1 }; return }
                 withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { scroll.hold(0.6) }
             }
@@ -147,6 +170,12 @@ struct ChatView: View {
         .onAppear {
             mesh.activeChatId = chatId
             mesh.markRead(chatId)
+            total = mesh.messagesByChat[chatId]?.count ?? 0
+            mesh.voiceAndNotify.next = { [weak mesh] id in
+                guard let list = mesh?.messagesByChat[chatId], let i = list.firstIndex(where: { $0.id == id }), i + 1 < list.count,
+                      list[i + 1].senderId == list[i].senderId, let audio = list[i + 1].audioData else { return nil }
+                return (list[i + 1].id, audio)
+            }
             text = mesh.rooms.first { $0.id == chatId }?.draft ?? ""
             if !user.isEmpty { mesh.withPeer(user, refresh: true) { _ in } }
             if group != nil { for member in mesh.groupPeers(user) { mesh.withPeer(member) { _ in } } } // names and faces in a group
@@ -166,7 +195,7 @@ struct ChatView: View {
             Task {
                 for item in items { // one after another, so the order stays
                     guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
-                    await MainActor.run { mesh.sendPhoto(data, in: chatId, ttl: ttl, replyTo: replyTo); replyTo = nil }
+                    await MainActor.run { if photos.count < 10 { photos.append(data) } }
                 }
             }
         }
@@ -188,7 +217,7 @@ struct ChatView: View {
             .ignoresSafeArea()
         }
         .fullScreenCover(isPresented: $shooting) {
-            CameraPicker { mesh.sendPhoto($0, in: chatId, ttl: ttl, replyTo: replyTo); replyTo = nil } onMovie: { url in
+            CameraPicker { photos.append($0) } onMovie: { url in
                 preparing = true
                 Task { @MainActor in
                     await sendMovie(url)
@@ -220,6 +249,7 @@ struct ChatView: View {
         .sheet(isPresented: $showPerson) {
             if group != nil { GroupView(key: user) } else { PersonView(username: user, onSearch: { showPerson = false; searching = true }) { showPerson = false } }
         }
+        .sheet(item: $selecting) { SelectText(text: $0.text).presentationDetents([.medium, .large]) }
         .sheet(isPresented: $polling) { PollSheet(chatId: chatId) }
         .sheet(isPresented: $making) { StickerMaker() }
         .sheet(item: $forwarding) { ForwardSheet(msg: $0) }
@@ -302,7 +332,7 @@ struct ChatView: View {
         return room.memberIds.filter { $0 != mesh.myUsername && ($0.hasPrefix(start) || mesh.displayName($0).lowercased().hasPrefix(start)) }.prefix(6).map { $0 }
     }
 
-    private var canSend: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var canSend: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty && editing == nil }
 
     /// Two messages of one person in a row, on one day
     private func together(_ a: ChatMessage?, _ b: ChatMessage?) -> Bool {
@@ -373,6 +403,26 @@ struct ChatView: View {
                 .padding(.leading, 16).padding(.trailing, 6).frame(height: 48)
                 .glass(RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
+            if !photos.isEmpty && editing == nil {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(photos.enumerated()), id: \.offset) { i, data in
+                            Color.card.frame(width: 72, height: 72)
+                                .overlay { if let image = AvatarCache.image(data) { Image(uiImage: image).resizable().scaledToFill() } }
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(alignment: .topTrailing) {
+                                    Button { photos.remove(at: i) } label: {
+                                        Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundColor(.white).frame(width: 22, height: 22)
+                                            .background(.black.opacity(0.55), in: Circle()).frame(width: 36, height: 36).contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain).accessibilityLabel("Убрать фото")
+                                }
+                        }
+                    }
+                    .padding(8)
+                }
+                .glass(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
             if preparing {
                 HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Готовим видео…").font(.footnote).foregroundColor(.ink) }
                     .padding(.horizontal, 16).frame(height: 36).glass(Capsule())
@@ -394,7 +444,7 @@ struct ChatView: View {
                     } label: { GlassIcon(system: ttl == .off ? "plus" : "timer", tint: tone.text) }
                         .accessibilityLabel("Прикрепить")
                     HStack(alignment: .bottom, spacing: 0) {
-                        TextField(ttl == .off ? (saved ? "Заметка" : "Сообщение") : "Исчезнет через \(ttl.label)", text: $text, axis: .vertical)
+                        TextField(!photos.isEmpty ? "Подпись" : ttl == .off ? (saved ? "Заметка" : "Сообщение") : "Исчезнет через \(ttl.label)", text: $text, axis: .vertical)
                             .lineLimit(1...6)
                             .foregroundColor(.ink)
                             .focused($focused)
@@ -501,6 +551,11 @@ struct ChatView: View {
         if let msg = editing {
             mesh.edit(msg, to: text)
             editing = nil
+        } else if !photos.isEmpty {
+            let caption = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            for (i, data) in photos.enumerated() { mesh.sendPhoto(data, in: chatId, ttl: ttl, replyTo: i == 0 ? replyTo : nil, caption: i == 0 ? caption : "") }
+            photos = []
+            replyTo = nil
         } else {
             mesh.sendText(text, in: chatId, ttl: ttl, replyTo: replyTo)
             replyTo = nil
@@ -569,12 +624,22 @@ private struct VoiceRecorder: View {
                     Button(action: throwAway) { GlassMotion(name: "bin", play: .once(bins), tint: .danger) }.buttonStyle(.plain).accessibilityLabel("Удалить запись")
                 }
                 HStack(spacing: 10) {
-                    Circle().fill(Color.danger).frame(width: 8, height: 8)
+                    if locked {
+                        Button { voice.hearDraft() } label: {
+                            MotionIcon(name: "play", play: .turn(voice.playingMessageId == VoiceAndNotifyManager.draftId), tint: tone.text).frame(width: 32, height: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).accessibilityLabel(voice.playingMessageId == VoiceAndNotifyManager.draftId ? "Остановить" : "Прослушать запись")
+                    }
+                    if voice.draft == nil { Circle().fill(Color.danger).frame(width: 8, height: 8) }
                     Text(String(format: "%d:%02d", voice.recordingSeconds / 60, voice.recordingSeconds % 60)).monospacedDigit().foregroundColor(.ink)
-                    Spacer()
-                    Text(locked ? "Удерживай, чтобы открепить" : CircleHold.hint(rise, aside))
-                        .font(.footnote).foregroundColor(aside ? .danger : .quiet).lineLimit(1).minimumScaleFactor(0.7)
-                    if locked { Image(systemName: "lock.fill").font(.footnote).foregroundColor(.quiet).accessibilityLabel("Запись закреплена") }
+                    Spacer(minLength: 0)
+                    if let draft = voice.draft {
+                        WaveBars(bars: draft.waveform, color: .ink, playing: voice.playingMessageId == VoiceAndNotifyManager.draftId, part: { voice.position }, seek: voice.seek)
+                    } else {
+                        Text(locked ? "Удерживай, чтобы открепить" : CircleHold.hint(rise, aside))
+                            .font(.footnote).foregroundColor(aside ? .danger : .quiet).lineLimit(1).minimumScaleFactor(0.7)
+                    }
+                    if locked && voice.draft == nil { Image(systemName: "lock.fill").font(.footnote).foregroundColor(.quiet).accessibilityLabel("Запись закреплена") }
                 }
                 .padding(.horizontal, 16).frame(height: 44).glass(Capsule())
             }
@@ -652,7 +717,7 @@ private struct VoiceRecorder: View {
                     // isRecording is set a moment after the start
                     DispatchQueue.main.async {
                         guard voice.isRecording else { return }
-                        if up { locked = true } else if away { cancel() } else { finish() }
+                        if voice.draft != nil { finish() } else if up { locked = true } else if away { cancel() } else { finish() }
                     }
                 }
             }
@@ -660,6 +725,7 @@ private struct VoiceRecorder: View {
 
     private func begin() {
         if again {
+            guard voice.draft == nil else { return } // already stopped, letting go sends it
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             withAnimation(.soft(0.2)) { locked = false }
         } else if circle {
@@ -744,6 +810,7 @@ struct Bubble: View {
     let onDelete: () -> Void
     let onPhoto: () -> Void
     let onOpen: () -> Void
+    let onSelect: () -> Void
     let onQuote: (String) -> Void
     var still: UIImage? = nil // a picture of this message is being taken, with this frame of the video
     @Environment(\.colorScheme) private var scheme
@@ -755,7 +822,7 @@ struct Bubble: View {
     private var soft: Color { msg.isFromMe && !bare ? .white.opacity(0.85) : .quiet }
     private var online: Bool { mesh.isRich(msg.chatId) }
     private var saved: Bool { msg.chatId == MeshManager.savedId }
-    private var bare: Bool { msg.kind == "sticker" || msg.kind == "circle" }
+    private var bare: Bool { msg.kind == "sticker" || msg.kind == "circle" || msg.isLargeEmoji }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -806,7 +873,8 @@ struct Bubble: View {
         .simultaneousGesture(
             DragGesture(minimumDistance: 24)
                 .onChanged { v in
-                    if online, v.translation.width < 0, abs(v.translation.width) > abs(v.translation.height) * 1.6 { pull = max(-64, v.translation.width + 24) }
+                    // A finger on the wave of a playing voice message moves along it
+                    if online, mesh.voiceAndNotify.playingMessageId != msg.id, v.translation.width < 0, abs(v.translation.width) > abs(v.translation.height) * 1.6 { pull = max(-64, v.translation.width + 24) }
                 }
                 .onEnded { _ in
                     if pull < -44 { UIImpactFeedbackGenerator(style: .light).impactOccurred(); onReply() }
@@ -868,6 +936,7 @@ struct Bubble: View {
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
                 .buttonStyle(.plain).background { Spot(id: "photo-" + msg.id) }.padding(.horizontal, -7).padding(.top, -3).accessibilityLabel("Открыть фото")
+                if let caption = msg.caption { Text(Links.text(caption)).font(.system(size: 16)).foregroundColor(main).tint(msg.isFromMe ? .white : tone.text).frame(width: 222, alignment: .leading) }
                 footer.frame(maxWidth: .infinity, alignment: .trailing).frame(width: 222)
             } else if let audio = msg.audioData {
                 voice(audio)
@@ -945,6 +1014,8 @@ struct Bubble: View {
                 }
                 .buttonStyle(.plain)
                 footer.frame(maxWidth: .infinity, alignment: .trailing).frame(maxWidth: 230)
+            } else if msg.isLargeEmoji {
+                VStack(alignment: .trailing, spacing: 2) { Text(msg.text).font(.system(size: 48)); footer }
             } else {
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .lastTextBaseline, spacing: 10) { Text(Links.text(msg.text)).lineLimit(1); footer }
@@ -980,17 +1051,14 @@ struct Bubble: View {
         let playing = mesh.voiceAndNotify.playingMessageId == msg.id
         let bars = msg.waveform.flatMap { $0.isEmpty ? nil : $0 } ?? Array(repeating: 12, count: 32)
         let seconds = Int((msg.duration ?? VoiceLength.of(audio, id: msg.id)).rounded())
-        return Button { mesh.voiceAndNotify.playAudio(audio, messageId: msg.id) } label: {
-            HStack(spacing: 10) {
-                MotionIcon(name: "play", play: .turn(playing), tint: msg.isFromMe ? tone.fill : .white, size: 24, system: "play.fill").frame(width: 40, height: 40)
-                    .background(msg.isFromMe ? Color.white : tone.fill, in: Circle())
+        return HStack(spacing: 10) {
+                Button { mesh.voiceAndNotify.playAudio(audio, messageId: msg.id) } label: {
+                    MotionIcon(name: "play", play: .turn(playing), tint: msg.isFromMe ? tone.fill : .white, size: 24, system: "play.fill").frame(width: 40, height: 40)
+                        .background(msg.isFromMe ? Color.white : tone.fill, in: Circle())
+                }
+                .accessibilityLabel(playing ? "Остановить голосовое" : "Слушать голосовое, \(seconds) секунд")
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 2.5) {
-                        ForEach(Array(bars.prefix(32).enumerated()), id: \.offset) { _, level in
-                            Capsule().fill(main.opacity(playing ? 1 : 0.6)).frame(width: 2.5, height: 4 + 20 * CGFloat(max(0, min(100, level))) / 100)
-                        }
-                    }
-                    .frame(height: 24)
+                    WaveBars(bars: bars, color: main, playing: playing, part: { mesh.voiceAndNotify.position }, seek: mesh.voiceAndNotify.seek)
                     HStack {
                         Text(String(format: "%d:%02d", seconds / 60, seconds % 60)).font(.system(size: 12)).foregroundColor(soft)
                         Spacer()
@@ -1005,10 +1073,8 @@ struct Bubble: View {
                     }
                     .accessibilityLabel("Скорость голосового")
                 }
-            }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(playing ? "Остановить голосовое" : "Слушать голосовое, \(seconds) секунд")
     }
 
     @ViewBuilder private var menu: some View {
@@ -1022,8 +1088,10 @@ struct Bubble: View {
         }
         if msg.isText {
             Button { UIPasteboard.general.string = msg.text } label: { Label("Скопировать", systemImage: "doc.on.doc") }
+            Button(action: onSelect) { Label("Выделить текст", systemImage: "selection.pin.in.out") }
             if online && msg.isFromMe && msg.status.rank >= DeliveryStatus.sent.rank { Button(action: onEdit) { Label("Изменить", systemImage: "pencil") } }
         }
+        if let caption = msg.caption { Button { UIPasteboard.general.string = caption } label: { Label("Скопировать подпись", systemImage: "doc.on.doc") } }
         if msg.kind == "sticker", let png = msg.imageData { Button { mesh.addSticker(png); mesh.notice = "Стикер добавлен к твоим" } label: { Label("Добавить к своим", systemImage: "face.smiling") } }
         if let url = msg.localFile { ShareLink(item: url) { Label("Поделиться", systemImage: "square.and.arrow.up") } }
         if online && msg.ttlSeconds == 0 && (msg.file == nil || here) { Button(action: onForward) { Label("Переслать", systemImage: "arrowshape.turn.up.right") } }
@@ -1144,8 +1212,82 @@ struct PhotoViewer: View {
 
 /// ScrollViewReader stops at the edge of the screen, under the input field. This goes on to the real end.
 @MainActor
-private final class ChatScroll {
-    weak var probe: UIView?
+/// 32 bars of a voice message. While it plays, a finger moves along it
+struct WaveBars: View {
+    let bars: [Int]
+    let color: Color
+    let playing: Bool
+    let part: () -> Double
+    let seek: (Double) -> Void
+    @State private var finger: Double?
+    private static let width: CGFloat = 158
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: nil, paused: !playing)) { _ in
+            let done = finger ?? part()
+            HStack(spacing: 2.5) {
+                ForEach(Array(bars.prefix(32).enumerated()), id: \.offset) { i, level in
+                    Capsule().fill(color.opacity(!playing ? 0.6 : (Double(i) + 0.5) / 32 <= done ? 1 : 0.35)).frame(width: 2.5, height: 4 + 20 * CGFloat(max(0, min(100, level))) / 100)
+                }
+            }
+        }
+        .frame(width: Self.width, height: 24, alignment: .leading).contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0)
+            .onChanged { finger = min(1, max(0, $0.location.x / Self.width)) }
+            .onEnded { seek(min(1, max(0, $0.location.x / Self.width))); finger = nil }, including: playing ? .all : .subviews)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The text of a message to copy a part of
+private struct SelectText: View {
+    let text: String
+    @Environment(\.dismiss) private var dismiss
+
+    private struct Area: UIViewRepresentable {
+        let text: String
+        func makeUIView(context: Context) -> UITextView {
+            let view = UITextView()
+            view.isEditable = false
+            view.backgroundColor = .clear
+            view.font = .preferredFont(forTextStyle: .body)
+            view.textColor = UIColor(Color.ink)
+            view.textContainerInset = UIEdgeInsets(top: 8, left: 16, bottom: 24, right: 16)
+            view.text = text
+            return view
+        }
+        func updateUIView(_ view: UITextView, context: Context) {}
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Выдели нужное").font(.headline).foregroundColor(.ink)
+                Spacer()
+                Button { dismiss() } label: { GlassIcon(system: "xmark") }.buttonStyle(.plain).accessibilityLabel("Закрыть")
+            }
+            .padding(.horizontal, 20).padding(.top, 16)
+            Area(text: text)
+        }
+        .background(Color.paper.ignoresSafeArea())
+    }
+}
+
+private final class ChatScroll: ObservableObject {
+    weak var probe: UIView? { didSet { DispatchQueue.main.async { [weak self] in self?.watch() } } }
+    @Published private(set) var away = false // the last messages are out of sight
+    private weak var watched: UIScrollView?
+    private var watching: NSKeyValueObservation?
+
+    private func watch() {
+        guard let view = view, view !== watched else { return }
+        watched = view
+        watching = view.observe(\.contentOffset) { [weak self] view, _ in
+            let far = view.contentSize.height + view.adjustedContentInset.bottom - view.bounds.height - view.contentOffset.y > 320
+            guard let self = self, far != self.away else { return }
+            DispatchQueue.main.async { if self.away != far { self.away = far } }
+        }
+    }
     private var holding: Task<Void, Never>?
 
     private var view: UIScrollView? {

@@ -12,6 +12,11 @@ final class VoiceAndNotifyManager: NSObject, ObservableObject, AVAudioPlayerDele
     @Published var isRecording = false
     @Published var recordingSeconds: Int = 0
     @Published var playingMessageId: String?
+    /// A stopped recording that can be heard before it is sent
+    @Published private(set) var draft: VoiceClip?
+    static let draftId = "draft"
+    /// The voice message after this one, it starts by itself
+    var next: ((String) -> (id: String, audio: Data)?)?
     @Published var speed = max(1, UserDefaults.standard.double(forKey: "pulse_voice_speed"))
 
     private var recorder: AVAudioRecorder?
@@ -34,7 +39,31 @@ final class VoiceAndNotifyManager: NSObject, ObservableObject, AVAudioPlayerDele
         UNUserNotificationCenter.current().add(req)
     }
 
+    /// How much has been played, 0...1
+    var position: Double { player.map { $0.duration > 0 ? $0.currentTime / $0.duration : 0 } ?? 0 }
+    func seek(_ part: Double) { if let player = player { player.currentTime = min(0.99, max(0, part)) * player.duration } }
+
+    /// Stops listening but keeps the recording, so it can be played
+    func hearDraft() {
+        if draft == nil {
+            recTimer?.invalidate()
+            recTimer = nil
+            let duration = recorder?.currentTime ?? 0
+            recorder?.stop()
+            guard let url = currentRecordingURL, duration > 0, let data = try? Data(contentsOf: url) else { return }
+            draft = VoiceClip(data: data, duration: duration, waveform: Self.waveform(levels))
+        }
+        if let clip = draft { playAudio(clip.data, messageId: Self.draftId) }
+    }
+
+    private func dropDraft() {
+        if playingMessageId == Self.draftId { stopPlaying() }
+        draft = nil
+    }
+
     func startRecording() {
+        stopPlaying()
+        draft = nil
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
@@ -73,6 +102,7 @@ final class VoiceAndNotifyManager: NSObject, ObservableObject, AVAudioPlayerDele
     }
 
     func cancelRecording() {
+        dropDraft()
         recTimer?.invalidate()
         recTimer = nil
         recorder?.stop()
@@ -87,7 +117,8 @@ final class VoiceAndNotifyManager: NSObject, ObservableObject, AVAudioPlayerDele
     func stopRecording(onFinished: @escaping (VoiceClip) -> Void) {
         recTimer?.invalidate()
         recTimer = nil
-        let duration = recorder?.currentTime ?? 0
+        let duration = draft?.duration ?? recorder?.currentTime ?? 0
+        dropDraft()
         recorder?.stop()
         isRecording = false
         recordingSeconds = 0
@@ -145,7 +176,9 @@ final class VoiceAndNotifyManager: NSObject, ObservableObject, AVAudioPlayerDele
 
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         DispatchQueue.main.async {
+            guard player === self.player, let ended = self.playingMessageId else { return }
             self.playingMessageId = nil
+            if let more = self.next?(ended) { self.playAudio(more.audio, messageId: more.id) }
         }
     }
 }

@@ -580,8 +580,8 @@ class ChatStore(
         if (clean.isNotEmpty()) add(user, outgoing("text", clean, ttl, replyTo))
     }
 
-    fun sendPhoto(user: String, jpeg: ByteArray, ttl: Int, replyTo: OnlineMessage? = null) {
-        val msg = outgoing("photo", "Фото", ttl, replyTo)
+    fun sendPhoto(user: String, jpeg: ByteArray, ttl: Int, replyTo: OnlineMessage? = null, caption: String = "") {
+        val msg = outgoing("photo", caption.ifBlank { "Фото" }, ttl, replyTo)
         storeMedia(msg.id, jpeg) { add(user, msg) }
     }
 
@@ -906,6 +906,7 @@ class ChatStore(
         val env = JSONObject().put("k", m.kind)
         if (data != null) env.put("d", b64(data))
         if (data == null || own) env.put("x", plainText(m))
+        if (m.kind == "photo") env.putOpt("x", m.caption)
         if (m.info != null) env.put("f", m.info.json()).putOpt("th", m.preview).put("dur", m.duration)
         if (m.info != null && shared) env.put("kp", 1)
         if (m.kind == "call") env.put("dur", m.duration)
@@ -1190,7 +1191,7 @@ class ChatStore(
                 val msg = OnlineMessage(
                     id = if (own) env.str("mid") ?: id else id, mine = own, author = name(from), sender = from, keep = group || own || env.optInt("kp") == 1, options = options, kind = if (known) kind else "text",
                     text = when (kind) {
-                        "photo" -> "Фото"
+                        "photo" -> env.str("x")?.ifBlank { null } ?: "Фото"
                         "voice" -> "Голосовое сообщение"
                         "text" -> env.optString("x")
                         "call" -> if (env.optDouble("dur", 0.0) > 0) "Звонок" else if (own) "Звонок без ответа" else "Пропущенный звонок"
@@ -1359,4 +1360,17 @@ class ChatStore(
         }
         save()
     }
+}
+
+/** The text under a photo. Older versions of Pulse show only the photo */
+val OnlineMessage.caption: String? get() = if (kind == "photo" && text.isNotBlank() && text != "Фото") text else null
+
+/** One to three emoji and nothing else are shown large */
+val OnlineMessage.largeEmoji: Boolean get() {
+    if (kind != "text" || replyText != null || forwardedFrom != null || text.isEmpty() || text.length > 24) return false
+    if (!text.codePoints().allMatch { it == 0xFE0F || it == 0x200D || it == 0x20E3 || it >= 0x1F000 || it in 0x2300..0x23FF || it in 0x2600..0x27BF || it in 0x2B00..0x2BFF }) return false
+    val parts = android.icu.text.BreakIterator.getCharacterInstance().apply { setText(text) }
+    var count = 0
+    while (parts.next() != android.icu.text.BreakIterator.DONE) count++
+    return count <= 3
 }

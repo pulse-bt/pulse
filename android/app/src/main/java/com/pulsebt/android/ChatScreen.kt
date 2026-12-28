@@ -91,6 +91,14 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -155,7 +163,9 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     val hold = remember { CircleHold() }
-    val typed = text.isNotBlank()
+    var photos by remember { mutableStateOf<List<ByteArray>>(emptyList()) } // chosen, waiting for a caption
+    var selecting by remember { mutableStateOf<OnlineMessage?>(null) }
+    val typed = text.isNotBlank() || photos.isNotEmpty() && editing == null
     var wasTyped by remember { mutableStateOf(typed) } // the microphone and the arrow are one icon that turns
     LaunchedEffect(typed) { wasTyped = typed }
     var composerHeight by remember { mutableIntStateOf(0) }
@@ -164,6 +174,9 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
     val shown = remember(all, searching, query) {
         (if (searching && query.isNotBlank()) all.filter { it.text.contains(query.trim(), ignoreCase = true) } else all).asReversed()
     }
+
+    var fresh by remember { mutableIntStateOf(0) } // came while older messages were on the screen
+    var total by remember { mutableIntStateOf(all.size) }
 
     DisposableEffect(user) {
         store.active = user
@@ -179,7 +192,19 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
     }
     LaunchedEffect(all.lastOrNull()?.id) {
         val last = all.lastOrNull() ?: return@LaunchedEffect
-        if (last.mine || list.firstVisibleItemIndex < 4) list.animateScrollToItem(0)
+        val grew = all.size > total
+        total = all.size
+        if (last.mine || list.firstVisibleItemIndex < 4) list.animateScrollToItem(0) else if (grew) fresh++
+    }
+    val away by remember { derivedStateOf { list.firstVisibleItemIndex > 3 } }
+    LaunchedEffect(away) { if (!away) fresh = 0 }
+    DisposableEffect(voice, user) {
+        voice.next = { id ->
+            val now = store.messages[user].orEmpty()
+            val at = now.indexOfFirst { it.id == id }
+            now.getOrNull(at + 1)?.takeIf { at >= 0 && it.kind == "voice" && it.mine == now[at].mine && it.sender == now[at].sender }?.let { it.id to store.mediaFile(it.id) }
+        }
+        onDispose { voice.next = null }
     }
     LaunchedEffect(Unit) { // keeps "был(а) в сети" current
         while (true) {
@@ -201,7 +226,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
         scope.launch { for (uri in uris) { // one after another, so the order stays
             val jpeg = Pictures.forMessage(context, uri)
             if (jpeg == null) Toast.makeText(context, "Не удалось открыть фото", Toast.LENGTH_SHORT).show()
-            else { store.sendPhoto(user, jpeg, ttl.seconds, replyTo); replyTo = null }
+            else if (photos.size < 10) photos = photos + jpeg
         } }
     }
 
@@ -221,7 +246,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
     var shot by remember { mutableStateOf<Uri?>(null) }
     val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val uri = shot
-        if (ok && uri != null) scope.launch { Pictures.forMessage(context, uri)?.let { store.sendPhoto(user, it, ttl.seconds, replyTo); replyTo = null } }
+        if (ok && uri != null) scope.launch { Pictures.forMessage(context, uri)?.let { photos = photos + it } }
     }
     val takeVideo = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { ok ->
         val uri = shot
@@ -292,7 +317,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                                         onReply = { replyTo = msg; editing = null; focus.requestFocus() },
                                         onEdit = { editing = msg; replyTo = null; text = msg.text; focus.requestFocus() },
                                         onForward = { forwarding = msg },
-                                        onDelete = { deleting = msg },
+                                        onDelete = { deleting = msg }, onSelect = { selecting = msg },
                                         onPhoto = { photo = msg },
                                         onCall = call, onUser = { if (it != store.username) onPerson(it) }, group = group != null && !(sameAuthor(older, msg) && !newDay),
                                         onOpen = {
@@ -359,6 +384,13 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                 if (searching) GlassField(query, { query = it }, "Искать в чате", Modifier.fillMaxWidth(), 1)
             }
 
+            AnimatedVisibility(away, Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = with(density) { composerHeight.toDp() } + 8.dp), enter = fadeIn(tween(160)), exit = fadeOut(tween(160))) {
+                Box(contentAlignment = Alignment.TopCenter) {
+                    Box(Modifier.padding(top = 10.dp)) { GlassIcon(Icons.Rounded.KeyboardArrowDown, if (fresh > 0) "Вниз, новых сообщений: $fresh" else "Вниз", tone.text()) { scope.launch { if (list.firstVisibleItemIndex > 30) list.scrollToItem(30); list.animateScrollToItem(0) } } }
+                    if (fresh > 0) Box(Modifier.heightIn(min = 20.dp).widthIn(min = 20.dp).background(tone.fill, CircleShape).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) { Text("$fresh", color = Color.White, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold) }
+                }
+            }
+
             // Composer
             if (group?.left == true) Text("Ты больше не в этой группе", Modifier.align(Alignment.BottomCenter).onSizeChanged { composerHeight = it.height }.navigationBarsPadding().padding(18.dp), color = soft.quiet)
             else Column(
@@ -375,6 +407,17 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                             Row(Modifier.height(44.dp).glass(CircleShape).clickable { text = text.dropLast(word.length) + "@$name " }.padding(start = 8.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Avatar(store.name(name), store.tone(name), store.people[name]?.photo, 28.dp)
                                 Text(store.name(name), fontSize = 15.sp)
+                            }
+                        }
+                    }
+                }
+                if (photos.isNotEmpty() && editing == null) Row(Modifier.fillMaxWidth().glass(RoundedCornerShape(20.dp)).horizontalScroll(rememberScrollState()).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    photos.forEach { jpeg ->
+                        val small = remember(jpeg) { android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 })?.asImageBitmap() }
+                        Box(Modifier.size(72.dp).clip(RoundedCornerShape(12.dp)).background(soft.card)) {
+                            if (small != null) Image(small, "Фото", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                            Box(Modifier.align(Alignment.TopEnd).size(36.dp).clickable(onClickLabel = "Убрать фото") { photos = photos.filter { it !== jpeg } }, contentAlignment = Alignment.Center) {
+                                Box(Modifier.size(22.dp).background(Color.Black.copy(alpha = 0.55f), CircleShape), contentAlignment = Alignment.Center) { Icon(Icons.Rounded.Close, "Убрать фото", Modifier.size(14.dp), tint = Color.White) }
                             }
                         }
                     }
@@ -427,19 +470,23 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                                     store.relay.sendTyping(user)
                                 }
                             },
-                            if (ttl != TTLOption.OFF) "Исчезнет через ${ttl.label}" else if (saved) "Заметка" else "Сообщение", Modifier.weight(1f).focusRequester(focus), 6
+                            if (photos.isNotEmpty()) "Подпись" else if (ttl != TTLOption.OFF) "Исчезнет через ${ttl.label}" else if (saved) "Заметка" else "Сообщение", Modifier.weight(1f).focusRequester(focus), 6
                         ) {
                             if (text.isEmpty() && editing == null) {
                                 FieldButton("Стикеры", { stickers = !stickers }) { Turning("smile", stickers, "Стикеры", soft.quiet, 23.dp) }
                             }
                         }
                     }
-                    if (text.isNotBlank() && !voice.recording) {
+                    if (typed && !voice.recording) {
                         val label = if (editing != null) "Сохранить" else "Отправить"
                         Box(
                             Modifier.size(46.dp).clip(CircleShape).background(tone.fill).clickable(onClickLabel = label) {
                                 val old = editing
-                                if (old != null) store.edit(user, old, text) else store.sendText(user, text, ttl.seconds, replyTo)
+                                if (old != null) store.edit(user, old, text)
+                                else if (photos.isNotEmpty()) {
+                                    photos.forEachIndexed { i, jpeg -> store.sendPhoto(user, jpeg, ttl.seconds, if (i == 0) replyTo else null, if (i == 0) text.trim() else "") }
+                                    photos = emptyList()
+                                } else store.sendText(user, text, ttl.seconds, replyTo)
                                 editing = null
                                 replyTo = null
                                 text = ""
@@ -507,6 +554,13 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
         replyTo = null
     }
     making?.let { picture -> StickerMaker(picture, { making = null }) { making = null; store.addSticker(it) } }
+    selecting?.let { msg ->
+        AlertDialog(
+            { selecting = null }, title = { Text("Выдели нужное", fontSize = 17.sp) },
+            text = { SelectionContainer { Text(msg.text, Modifier.verticalScroll(rememberScrollState()), color = soft.ink, fontSize = 16.sp, lineHeight = 22.sp) } },
+            confirmButton = { TextButton({ selecting = null }) { Text("Готово") } }
+        )
+    }
     if (polling) PollSheet({ polling = false }) { question, options -> store.sendPoll(user, question, options) }
     if (showGroup) GroupSheet(store, user, { showGroup = false; gallery = true }) { showGroup = false }
     if (gallery) GallerySheet(store, user, { msg ->
@@ -664,13 +718,16 @@ private fun RowScope.Recorder(voice: Voice, tone: Tone, fromArrow: Boolean, hold
     if (voice.recording) {
         if (locked) GlassButton("Удалить запись", soft.danger, { if (bins == 0) { bins++; scope.launch { if (!Pref.calm) delay(620); if (bins > 0) cancel() } } }) { Playing("bin", bins, "Удалить запись", it) }
         Row(Modifier.weight(1f).height(46.dp).glass(CircleShape).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.size(8.dp).background(soft.danger, CircleShape))
+            val heard = voice.playingId == Voice.DRAFT
+            if (locked) Box(Modifier.size(32.dp).clip(CircleShape).clickable(onClickLabel = "Прослушать запись") { voice.hearDraft() }, contentAlignment = Alignment.Center) { Turning("play", heard, if (heard) "Остановить" else "Прослушать запись", tone.text()) }
+            if (voice.draft == null) Box(Modifier.size(8.dp).background(soft.danger, CircleShape))
             Text(clock(voice.seconds), fontSize = 16.sp)
-            Text(
+            val clip = voice.draft
+            if (clip != null) WaveBars(voice, clip.wave, heard, soft.ink, Modifier.weight(1f)) else Text(
                 if (locked) "Удерживай, чтобы открепить" else holdHint(rise, aside), Modifier.weight(1f), textAlign = TextAlign.End,
                 color = if (aside) soft.danger else soft.quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
-            if (locked) Icon(Icons.Rounded.Lock, "Запись закреплена", Modifier.size(16.dp), tint = soft.quiet)
+            if (locked && voice.draft == null) Icon(Icons.Rounded.Lock, "Запись закреплена", Modifier.size(16.dp), tint = soft.quiet)
         }
     }
     val kept = voice.recording && locked
@@ -727,6 +784,12 @@ private fun RowScope.Recorder(voice: Voice, tone: Tone, fromArrow: Boolean, hold
                         }
                         rise = 0f
                         aside = false
+                        if (again && voice.draft != null) { // already stopped, letting go sends it
+                            var end = next()
+                            while (end == false) end = next()
+                            if (end == true) finish()
+                            return@awaitEachGesture
+                        }
                         if (again) locked = false
                         else if (Pref.on(Pref.CIRCLE)) {
                             filming = granted(Manifest.permission.CAMERA) && granted(Manifest.permission.RECORD_AUDIO)
@@ -768,13 +831,14 @@ private fun sameAuthor(a: OnlineMessage?, b: OnlineMessage) = a != null && a.kin
 @Composable
 private fun Bubble(
     store: ChatStore, voice: Voice, user: String, msg: OnlineMessage, tone: Tone,
-    onReply: () -> Unit, onEdit: () -> Unit, onForward: () -> Unit, onDelete: () -> Unit, onPhoto: () -> Unit, onOpen: () -> Unit, onQuote: (String) -> Unit,
+    onReply: () -> Unit, onEdit: () -> Unit, onForward: () -> Unit, onDelete: () -> Unit, onSelect: () -> Unit, onPhoto: () -> Unit, onOpen: () -> Unit, onQuote: (String) -> Unit,
     onCall: () -> Unit, onUser: (String) -> Unit, group: Boolean
 ) {
     val soft = LocalSoft.current
     val clipboard = LocalClipboardManager.current
     val main = if (msg.mine) Color.White else soft.ink
-    val bare = msg.kind == "sticker" || msg.kind == "circle"
+    val large = remember(msg.text) { msg.largeEmoji }
+    val bare = msg.kind == "sticker" || msg.kind == "circle" || large
     val context = LocalContext.current
     var watching by remember(msg.id) { mutableStateOf(false) }
     val quiet = if (msg.mine && !bare) Color.White.copy(alpha = 0.85f) else soft.quiet
@@ -840,6 +904,7 @@ private fun Bubble(
                             Box(Modifier.onGloballyPositioned { Dust.place("photo-" + msg.id, it) }.width(250.dp).height((250 / ratio).coerceIn(120f, 320f).dp).clip(RoundedCornerShape(16.dp)).background(soft.ink.copy(alpha = 0.08f))) {
                                 if (picture != null) Image(picture, "Фото", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                             }
+                            msg.caption?.let { LinkText(it, main, 16.sp, 21.sp, Modifier.widthIn(max = 250.dp), onUser) }
                             Footer(msg, quiet, Modifier.align(Alignment.End))
                         }
                         "voice" -> VoiceContent(store, voice, msg, tone, main, quiet)
@@ -861,7 +926,10 @@ private fun Bubble(
                             Footer(msg, quiet, Modifier.align(Alignment.End))
                         }
                         "call" -> CallContent(msg, tone, main, quiet)
-                        else -> TextWithFooter(msg, main, quiet, onUser)
+                        else -> if (large) {
+                            Text(msg.text, fontSize = 48.sp, lineHeight = 58.sp)
+                            Footer(msg, quiet, Modifier.align(Alignment.End))
+                        } else TextWithFooter(msg, main, quiet, onUser)
                     }
                 }
                 if (burst) HeartBurst(Modifier.align(Alignment.BottomEnd).offset(30.dp, 46.dp)) { burst = false }
@@ -874,6 +942,7 @@ private fun Bubble(
                     DropdownMenuItem({ Text("Ответить") }, { menu = false; onReply() }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Reply, null) })
                     if (msg.kind == "text") {
                         DropdownMenuItem({ Text("Скопировать") }, { menu = false; clipboard.setText(AnnotatedString(msg.text)) }, leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) })
+                        DropdownMenuItem({ Text("Выделить текст") }, { menu = false; onSelect() }, leadingIcon = { Icon(Icons.Outlined.TextFields, null) })
                         if (msg.mine && msg.status >= Status.SENT) DropdownMenuItem({ Text("Изменить") }, { menu = false; onEdit() }, leadingIcon = { Icon(Icons.Outlined.Edit, null) })
                     }
                     if (msg.kind == "sticker" && msg.sticker < 0) DropdownMenuItem({ Text("Добавить к своим") }, { menu = false; store.keepSticker(msg) }, leadingIcon = { Icon(Icons.Outlined.EmojiEmotions, null) })
@@ -949,6 +1018,40 @@ private fun TextWithFooter(msg: OnlineMessage, main: Color, quiet: Color, onUser
     }
 }
 
+/** The bars of a voice message. While it plays, a finger moves along it */
+@Composable
+private fun WaveBars(voice: Voice, bars: List<Int>, playing: Boolean, color: Color, modifier: Modifier) {
+    var part by remember { mutableFloatStateOf(0f) }
+    var finger by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(playing) { while (playing) withFrameNanos { part = voice.position() } }
+    Canvas(modifier.height(24.dp).then(if (!playing) Modifier else Modifier.pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown()
+            down.consume()
+            finger = (down.position.x / size.width).coerceIn(0f, 1f)
+            while (true) {
+                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                finger = (change.position.x / size.width).coerceIn(0f, 1f)
+                val up = change.changedToUp()
+                change.consume()
+                if (up) { finger?.let(voice::seek); break }
+            }
+            finger = null
+        }
+    })) {
+        val wide = 2.5.dp.toPx()
+        val step = (size.width - wide) / (bars.size - 1).coerceAtLeast(1)
+        val done = finger ?: part
+        bars.forEachIndexed { i, level ->
+            val high = (4 + 20 * level / 100f).dp.toPx()
+            drawRoundRect(
+                color.copy(alpha = if (!playing) 0.6f else if ((i + 0.5f) / bars.size <= done) 1f else 0.35f), Offset(i * step, (size.height - high) / 2),
+                androidx.compose.ui.geometry.Size(wide, high), androidx.compose.ui.geometry.CornerRadius(wide / 2)
+            )
+        }
+    }
+}
+
 @Composable
 private fun VoiceContent(store: ChatStore, voice: Voice, msg: OnlineMessage, tone: Tone, main: Color, quiet: Color) {
     val playing = voice.playingId == msg.id
@@ -961,11 +1064,7 @@ private fun VoiceContent(store: ChatStore, voice: Voice, msg: OnlineMessage, ton
             contentAlignment = Alignment.Center
         ) { Turning("play", playing, null, if (msg.mine) tone.fill else Color.White, 24.dp) }
         Column(Modifier.width(168.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(Modifier.fillMaxWidth().height(24.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                msg.wave.ifEmpty { List(32) { 12 } }.forEach { level ->
-                    Box(Modifier.width(2.5.dp).height((4 + 20 * level / 100f).dp).background(main.copy(alpha = if (playing) 1f else 0.6f), CircleShape))
-                }
-            }
+            WaveBars(voice, msg.wave.ifEmpty { List(32) { 12 } }, playing, main, Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(clock(seconds), color = quiet, fontSize = 12.sp, lineHeight = 15.sp)
                 if (playing) Text(if (voice.speed == 1f) "1×" else if (voice.speed == 2f) "2×" else "1,5×", Modifier.clip(CircleShape).background(main.copy(alpha = 0.14f)).clickable(onClickLabel = "Скорость") { voice.nextSpeed() }.padding(horizontal = 8.dp, vertical = 2.dp), color = main, fontSize = 12.sp, lineHeight = 15.sp)

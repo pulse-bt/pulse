@@ -85,3 +85,14 @@ struct ChatRoom: Identifiable, Hashable, Codable {
     var left: Bool? = nil
     var pinnedId: String? = nil  // a message
 }
+
+extension ChatMessage {
+    /// The text under a photo. Older versions of Pulse show only the photo
+    var caption: String? { imageData != nil && kind == nil && !text.isEmpty && text != "Фото" ? text : nil }
+
+    /// One to three emoji and nothing else are shown large
+    var isLargeEmoji: Bool {
+        guard isText, replyText == nil, forwardedFrom == nil, (1...3).contains(text.count) else { return false }
+        return text.unicodeScalars.allSatisfy { [0xFE0F, 0x200D, 0x20E3].contains($0.value) || $0.value >= 0x1F000 || (0x2300...0x23FF).contains($0.value) || (0x2600...0x27BF).contains($0.value) || (0x2B00...0x2BFF).contains($0.value) }
+    }
+}

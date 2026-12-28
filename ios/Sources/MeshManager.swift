@@ -376,9 +376,9 @@ final class MeshManager: NSObject, ObservableObject {
         return resized?.jpegData(compressionQuality: quality) ?? data
     }
 
-    func sendPhoto(_ imageData: Data, in chatId: String, ttl: TTLOption? = nil, replyTo: ChatMessage? = nil) {
+    func sendPhoto(_ imageData: Data, in chatId: String, ttl: TTLOption? = nil, replyTo: ChatMessage? = nil, caption: String = "") {
         let compressed = compressImage(imageData)
-        var msg = onlineMessage(chatId, text: "Фото", image: compressed, ttl: ttl)
+        var msg = onlineMessage(chatId, text: caption.isEmpty ? "Фото" : caption, image: compressed, ttl: ttl)
         msg.replyToId = replyTo?.id
         msg.replyText = replyTo.map { String($0.text.prefix(120)) }
         appendMessage(msg)

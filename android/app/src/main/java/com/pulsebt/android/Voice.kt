@@ -17,6 +17,8 @@ import kotlin.math.log10
 class VoiceClip(val data: ByteArray, val duration: Double, val wave: List<Int>)
 
 class Voice(private val app: Context) {
+    companion object { const val DRAFT = "draft" }
+
     var recording by mutableStateOf(false)
         private set
     var seconds by mutableIntStateOf(0)
@@ -25,6 +27,11 @@ class Voice(private val app: Context) {
         private set
     var playingId by mutableStateOf<String?>(null)
         private set
+    /** A stopped recording that can be heard before it is sent */
+    var draft by mutableStateOf<VoiceClip?>(null)
+        private set
+    /** The voice message after this one, it starts by itself */
+    var next: ((String) -> Pair<String, File>?)? = null
 
     private val main = Handler(Looper.getMainLooper())
     private val file = File(app.cacheDir, "voice.m4a")
@@ -42,8 +49,24 @@ class Voice(private val app: Context) {
         }
     }
 
+    /** How much has been played, 0..1 */
+    fun position(): Float = try { player?.let { it.currentPosition / it.duration.coerceAtLeast(1).toFloat() } ?: 0f } catch (_: Exception) { 0f }
+    fun seek(part: Float) { try { player?.let { it.seekTo((it.duration * part.coerceIn(0f, 0.99f)).toInt()) } } catch (_: Exception) {} }
+
+    /** Stops listening but keeps the recording, so it can be played */
+    fun hearDraft() {
+        if (draft == null) {
+            val duration = minOf(1800.0, (SystemClock.elapsedRealtime() - startedAt) / 1000.0)
+            if (!end()) return cancel()
+            draft = try { VoiceClip(file.readBytes(), duration, wave()) } catch (_: Exception) { return cancel() }
+            recording = true // still waits to be sent
+        }
+        toggle(DRAFT, file)
+    }
+
     fun start(): Boolean {
         stopPlaying()
+        draft = null
         @Suppress("DEPRECATION")
         val rec = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(app) else MediaRecorder()
         return try {
@@ -84,12 +107,20 @@ class Voice(private val app: Context) {
         }
     }
 
+    private fun dropDraft() {
+        if (playingId == DRAFT) stopPlaying()
+        draft = null
+        recording = false
+    }
+
     fun cancel() {
         end()
+        dropDraft()
         file.delete()
     }
 
     fun finish(): VoiceClip? {
+        draft?.let { clip -> dropDraft(); file.delete(); return clip }
         val duration = minOf(1800.0, (SystemClock.elapsedRealtime() - startedAt) / 1000.0)
         if (!end()) return null
         val clip = try { VoiceClip(file.readBytes(), duration, wave()) } catch (_: Exception) { null }
@@ -116,7 +147,10 @@ class Voice(private val app: Context) {
         val next = MediaPlayer()
         try {
             next.setDataSource(source.path)
-            next.setOnCompletionListener { stopPlaying() }
+            next.setOnCompletionListener {
+                stopPlaying()
+                this.next?.invoke(id)?.let { (more, sound) -> toggle(more, sound) }
+            }
             next.prepare()
             next.start()
             if (speed != 1f) next.playbackParams = next.playbackParams.setSpeed(speed)
