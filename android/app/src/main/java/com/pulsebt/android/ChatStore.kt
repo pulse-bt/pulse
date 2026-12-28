@@ -142,6 +142,8 @@ class ChatStore(
         private set
     var myColor by mutableStateOf(prefs.getString("color", "") ?: "")
         private set
+    /** Made by the owner of this phone or kept from a chat, newest first */
+    val ownStickers = mutableStateListOf<File>()
     var myPhoto by mutableStateOf(prefs.getString("photo", null))
         private set
     private val muted = mutableStateMapOf<String, Boolean>()
@@ -320,8 +322,6 @@ class ChatStore(
         if (rooms.none { it.user == SAVED }) rooms.add(OnlineRoom(SAVED, 0))
     }
 
-    /** Made by the owner of this phone or kept from a chat, newest first */
-    val ownStickers = mutableStateListOf<File>()
     private fun stickerFolder() = File(app.filesDir, "stickers_$username")
 
     fun addSticker(png: ByteArray) {
