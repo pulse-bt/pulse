@@ -227,6 +227,23 @@ class ChatTest {
         val later = phone("")
         val speed = (later.getLong("bytes") - film.getLong("bytes")) * 8 / 5_000
         android.util.Log.i("TestRunner", "video ${later.getInt("width")}x${later.getInt("height")}, ${(later.getInt("frames") - film.getInt("frames")) / 5} fps, $speed kbit/s")
+        // Why the picture is as it is: the processor of this machine or the network
+        val call = Calls::class.java.getDeclaredField("pc").apply { isAccessible = true }.get(Calls) as org.webrtc.PeerConnection
+        val told = java.util.concurrent.CountDownLatch(1)
+        call.getStats { report ->
+            for (part in report.statsMap.values) {
+                val want = when (part.type) {
+                    "outbound-rtp" -> listOf("kind", "encoderImplementation", "qualityLimitationReason", "qualityLimitationDurations", "frameWidth", "frameHeight", "framesPerSecond", "targetBitrate")
+                    "media-source" -> listOf("kind", "width", "height", "framesPerSecond")
+                    "candidate-pair" -> listOf("state", "currentRoundTripTime", "availableOutgoingBitrate")
+                    "inbound-rtp" -> listOf("kind", "jitter", "jitterBufferDelay", "jitterBufferEmittedCount")
+                    else -> continue
+                }
+                android.util.Log.i("TestRunner", "video stats ${part.type} " + want.mapNotNull { key -> part.members[key]?.let { "$key=$it" } })
+            }
+            told.countDown()
+        }
+        told.await(5, java.util.concurrent.TimeUnit.SECONDS)
         assertTrue("Видео не доходит: $later", later.getInt("frames") > film.getInt("frames"))
         tap("Свернуть звонок")
         Thread.sleep(1_000)
