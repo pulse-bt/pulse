@@ -76,7 +76,7 @@ private const val LIMIT_MS = 60_000L
 @SuppressLint("MissingPermission")
 @OptIn(ExperimentalPersistentRecording::class)
 @Composable
-fun CircleRecorder(tone: Tone, onClose: () -> Unit, onDone: (File) -> Unit) {
+fun CircleRecorder(tone: Tone, hold: CircleHold, onClose: () -> Unit, onDone: (File) -> Unit) {
     val soft = LocalSoft.current
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
@@ -113,6 +113,17 @@ fun CircleRecorder(tone: Tone, onClose: () -> Unit, onDone: (File) -> Unit) {
         recording?.stop()
         if (recording == null) file.delete()
         onClose()
+    }
+
+    fun send() {
+        if (millis < 500) close() else {
+            sending = true
+            if (finished) onDone(file) else recording?.stop()
+        }
+    }
+    LaunchedEffect(hold.state) {
+        if (hold.state == CircleHold.State.CANCEL) close()
+        if (hold.state == CircleHold.State.SEND && problem == null && !sending) send()
     }
 
     LaunchedEffect(Unit) {
@@ -180,16 +191,16 @@ fun CircleRecorder(tone: Tone, onClose: () -> Unit, onDone: (File) -> Unit) {
                 color = soft.ink, fontSize = if (problem == null) 20.sp else 16.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center
             )
             Spacer(Modifier.weight(1f))
-            Row(Modifier.fillMaxWidth()) {
+            if (hold.state == CircleHold.State.HELD && problem == null) Column(
+                Modifier.fillMaxWidth().height(92.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Turning("lock", hold.rise >= 1f, null, if (hold.rise >= 1f) tone.text() else soft.ink, 28.dp)
+                Text(holdHint(hold.rise, hold.aside), color = if (hold.aside) soft.danger else soft.quiet, fontSize = 13.sp)
+            } else Row(Modifier.fillMaxWidth().height(92.dp)) {
                 RoundAction("Отмена", Icons.Rounded.Close, soft.card, soft.ink, true, Modifier.weight(1f)) { close() }
                 if (problem == null) {
                     RoundAction("Сменить", Icons.Outlined.Cameraswitch, soft.card, soft.ink, recording != null && !sending, Modifier.weight(1f)) { front = !front }
-                    RoundAction("Отправить", Icons.Rounded.ArrowUpward, tone.fill, Color.White, !sending && (recording != null || finished), Modifier.weight(1f)) {
-                        if (millis < 500) close() else {
-                            sending = true
-                            if (finished) onDone(file) else recording?.stop()
-                        }
-                    }
+                    RoundAction("Отправить", Icons.Rounded.ArrowUpward, tone.fill, Color.White, !sending && (recording != null || finished), Modifier.weight(1f)) { send() }
                 }
             }
         }

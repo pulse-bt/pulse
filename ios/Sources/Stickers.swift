@@ -31,7 +31,7 @@ struct StickerView: View {
         if Sticker.all.indices.contains(index) {
             let sticker = Sticker.all[index]
             if alive && !Pref.isCalm {
-                TimelineView(.animation(minimumInterval: 1 / 30)) { time in picture(sticker, time.date.timeIntervalSinceReferenceDate) }
+                TimelineView(.animation) { time in picture(sticker, time.date.timeIntervalSinceReferenceDate) }
             } else { picture(sticker, nil) }
         }
     }

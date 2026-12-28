@@ -182,7 +182,11 @@ class ChatTest {
         tap("Стикеры")
         Thread.sleep(4_000)
         shot("stickers")
-        tap("Записать кружок")
+        // A tap turns the microphone into the camera. Held up to the lock, the circle goes on without the finger
+        tap("Голосовое сообщение")
+        val eye = screen.wait(Until.findObject(By.desc("Записать кружок")), 10_000).visibleCenter
+        val hook = android.graphics.Point(eye.x, eye.y - 400)
+        screen.swipe(arrayOf(eye, eye, hook, hook), 80)
         recorded("0:0[3-9]")
         shot("circle")
         tap("Сменить")
@@ -192,20 +196,31 @@ class ChatTest {
         assertTrue("${back("circle")!!.duration}", main { back("circle")!!.duration } > 4)
         Thread.sleep(1_500)
         shot("circle-sent")
+        tap("Записать кружок")
         // A voice message: up to the lock and back is not locked and is sent, letting go at the lock keeps it recording
         val mic = screen.wait(Until.findObject(By.desc("Голосовое сообщение")), 10_000).visibleCenter
         val lock = android.graphics.Point(mic.x, mic.y - 400)
-        screen.swipe(arrayOf(mic, lock, lock, mic, mic), 60)
+        screen.swipe(arrayOf(mic, mic, lock, lock, mic, mic), 60)
         wait("голосовое назад") { back("voice") != null }
         assertTrue(screen.findObject(By.desc("Отправить запись")) == null)
-        val voices = main { store.messages[bot]!!.count { it.kind == "voice" } }
-        screen.swipe(arrayOf(mic, lock, lock), 60)
-        assertTrue("Не закрепилось", screen.wait(Until.hasObject(By.desc("Отправить запись")), 5_000) == true)
+        fun count() = main { store.messages[bot]!!.count { it.kind == "voice" } }
+        fun lockIt() {
+            screen.swipe(arrayOf(mic, mic, lock, lock), 60)
+            assertTrue("Не закрепилось", screen.wait(Until.hasObject(By.desc("Отправить запись")), 5_000) == true)
+        }
+        // Held again, a locked recording comes off the lock and is sent when the finger goes
+        val first = count()
+        lockIt()
+        screen.swipe(arrayOf(mic, mic, mic), 80)
+        wait("снятое с замочка назад") { store.messages[bot]!!.count { it.kind == "voice" } >= first + 2 }
+        val voices = count()
+        lockIt()
         shot("voice-locked")
         tap("Удалить запись")
-        screen.swipe(arrayOf(mic, android.graphics.Point(mic.x - 500, mic.y), android.graphics.Point(mic.x - 500, mic.y)), 60)
+        Thread.sleep(1_500)
+        screen.swipe(arrayOf(mic, mic, android.graphics.Point(mic.x - 500, mic.y), android.graphics.Point(mic.x - 500, mic.y)), 60)
         Thread.sleep(2_000)
-        assertEquals(voices, main { store.messages[bot]!!.count { it.kind == "voice" } })
+        assertEquals(voices, count())
         show(ChatStore.SAVED)
         Thread.sleep(2_000)
         shot("saved")

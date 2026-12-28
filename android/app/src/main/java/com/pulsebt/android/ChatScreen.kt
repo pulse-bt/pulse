@@ -86,6 +86,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -149,7 +154,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
     var ttl by remember { mutableStateOf(TTLOption.OFF) }
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    var circles by remember { mutableIntStateOf(0) }
+    val hold = remember { CircleHold() }
     val typed = text.isNotBlank()
     var wasTyped by remember { mutableStateOf(typed) } // the microphone and the arrow are one icon that turns
     LaunchedEffect(typed) { wasTyped = typed }
@@ -426,7 +431,6 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                         ) {
                             if (text.isEmpty() && editing == null) {
                                 FieldButton("Стикеры", { stickers = !stickers }) { Turning("smile", stickers, "Стикеры", soft.quiet, 23.dp) }
-                                FieldButton("Записать кружок", { circles++; stickers = false; voice.stopPlaying(); circling = true }) { Playing("circle", circles, "Записать кружок", soft.quiet, 23.dp) }
                             }
                         }
                     }
@@ -442,7 +446,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                             }, contentAlignment = Alignment.Center
                         ) { if (editing != null) Icon(Icons.Rounded.Check, label, Modifier.size(21.dp), tint = Color.White) else Turning("send", true, label, Color.White, 24.dp, from = wasTyped) }
                     } else {
-                        Recorder(voice, tone, wasTyped) { clip ->
+                        Recorder(voice, tone, wasTyped, hold, { stickers = false; voice.stopPlaying(); circling = true }) { clip ->
                             store.sendVoice(user, clip, ttl.seconds, replyTo)
                             replyTo = null
                         }
@@ -493,11 +497,11 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                 }
             }
             photo?.let { msg -> key(msg.id) { PhotoViewer(msg.id, store.mediaFile(msg.id)) { photo = null } } }
-            movie?.let { MovieViewer(store.mediaFile(it.id)) { movie = null } }
+            movie?.let { MovieViewer(store.mediaFile(it.id), it.preview) { movie = null } }
         }
     }
 
-    if (circling) CircleRecorder(tone, { circling = false }) { file ->
+    if (circling) CircleRecorder(tone, hold, { circling = false }) { file ->
         circling = false
         store.sendCircle(user, file, ttl.seconds, replyTo)
         replyTo = null
@@ -592,29 +596,45 @@ private fun AttachButton(tone: Tone, ttl: TTLOption, onTtl: (TTLOption) -> Unit,
 
 private fun clock(seconds: Int) = "%d:%02d".format(seconds / 60, seconds % 60)
 
-/** Hold to record. Letting go sends it, on the left deletes it, at the lock leaves it recording. Until then the finger may come back */
+/** The finger on the record button also steers the circle recorder, which stands in its own window */
+class CircleHold {
+    enum class State { FREE, HELD, SEND, CANCEL }
+    var state by mutableStateOf(State.FREE)
+    var rise by mutableFloatStateOf(0f)
+    var aside by mutableStateOf(false)
+}
+
+fun holdHint(rise: Float, aside: Boolean) = if (rise >= 1f) "Отпусти: запись закрепится" else if (aside) "Отпусти: запись удалится" else "Влево: отмена, вверх: закрепить"
+
+/**
+ * A tap changes the microphone to the camera and back. Hold to record: letting go sends it, on the left deletes it, at the lock leaves it recording.
+ * Holding again takes a locked recording off the lock.
+ */
 @Composable
-private fun RowScope.Recorder(voice: Voice, tone: Tone, fromArrow: Boolean, onClip: (VoiceClip) -> Unit) {
+private fun RowScope.Recorder(voice: Voice, tone: Tone, fromArrow: Boolean, hold: CircleHold, onCircle: () -> Unit, onClip: (VoiceClip) -> Unit) {
     val soft = LocalSoft.current
     val context = LocalContext.current
     val density = LocalDensity.current
+    val touch = LocalHapticFeedback.current
+    val circle = Pref.on(Pref.CIRCLE)
+    var turned by remember { mutableStateOf(false) } // the camera has been on the button, so its icon goes on from there
     var locked by remember { mutableStateOf(false) }
     var rise by remember { mutableFloatStateOf(0f) } // 0..1 on the way to the lock
     var aside by remember { mutableStateOf(false) } // far enough to the left to delete
     var bins by remember { mutableIntStateOf(0) } // the lid opens first, then the recording is gone
     val scope = rememberCoroutineScope()
     val send by rememberUpdatedState(onClip)
+    val film by rememberUpdatedState(onCircle)
+    fun granted(what: String) = ContextCompat.checkSelfPermission(context, what) == PackageManager.PERMISSION_GRANTED
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         Toast.makeText(context, if (ok) "Удерживай микрофон, чтобы записать" else "Без доступа к микрофону голосовое не записать", Toast.LENGTH_SHORT).show()
     }
     fun begin(): Boolean {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        if (!granted(Manifest.permission.RECORD_AUDIO)) {
             permission.launch(Manifest.permission.RECORD_AUDIO)
             return false
         }
         locked = false
-        rise = 0f
-        aside = false
         return voice.start()
     }
     fun finish() {
@@ -627,23 +647,36 @@ private fun RowScope.Recorder(voice: Voice, tone: Tone, fromArrow: Boolean, onCl
         locked = false
         voice.cancel()
     }
+    /** Without the finger the recorder shows its own buttons */
+    fun open(held: Boolean) {
+        hold.rise = 0f
+        hold.aside = false
+        hold.state = if (held) CircleHold.State.HELD else CircleHold.State.FREE
+        film()
+    }
+    fun change() {
+        turned = true
+        val next = !Pref.on(Pref.CIRCLE)
+        Pref.set(Pref.CIRCLE, next)
+        Toast.makeText(context, if (next) "Удерживай, чтобы снять кружок" else "Удерживай, чтобы записать голос", Toast.LENGTH_SHORT).show()
+    }
 
     if (voice.recording) {
         if (locked) GlassButton("Удалить запись", soft.danger, { if (bins == 0) { bins++; scope.launch { if (!Pref.calm) delay(620); if (bins > 0) cancel() } } }) { Playing("bin", bins, "Удалить запись", it) }
         Row(Modifier.weight(1f).height(46.dp).glass(CircleShape).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.size(9.dp).background(soft.danger, CircleShape))
+            Box(Modifier.size(8.dp).background(soft.danger, CircleShape))
             Text(clock(voice.seconds), fontSize = 16.sp)
-            Spacer(Modifier.weight(1f))
-            if (!locked) Text(
-                if (rise >= 1f) "Отпусти: запись закрепится" else if (aside) "Отпусти: запись удалится" else "Влево: отмена, вверх: закрепить",
+            Text(
+                if (locked) "Удерживай, чтобы открепить" else holdHint(rise, aside), Modifier.weight(1f), textAlign = TextAlign.End,
                 color = if (aside) soft.danger else soft.quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-            ) else Icon(Icons.Rounded.Lock, "Запись закреплена", Modifier.size(17.dp), tint = soft.quiet)
+            )
+            if (locked) Icon(Icons.Rounded.Lock, "Запись закреплена", Modifier.size(16.dp), tint = soft.quiet)
         }
     }
-    if (voice.recording && locked) {
-        Box(Modifier.size(46.dp).clip(CircleShape).background(tone.fill).clickable(onClickLabel = "Отправить запись") { finish() }, contentAlignment = Alignment.Center) { Turning("send", true, "Отправить запись", Color.White, 24.dp, from = false) }
-    } else Box {
-        if (voice.recording) {
+    val kept = voice.recording && locked
+    val title = if (kept) "Отправить запись" else if (circle) "Записать кружок" else "Голосовое сообщение"
+    Box {
+        if (voice.recording && !locked) {
             val caught = rise >= 1f
             Column(
                 Modifier.matchParentSize().wrapContentSize(unbounded = true).offset(y = (-82).dp).size(46.dp, 76.dp)
@@ -655,39 +688,78 @@ private fun RowScope.Recorder(voice: Voice, tone: Tone, fromArrow: Boolean, onCl
             }
         }
         Box(
-            Modifier.scale(if (voice.recording) 1.2f else 1f).size(46.dp).background(tone.fill, CircleShape)
-                .semantics { onClick("Записать голосовое") { if (begin()) locked = true; true } }
+            Modifier.scale(if (voice.recording && !locked) 1.2f else 1f).size(46.dp).background(tone.fill, CircleShape)
+                .semantics {
+                    onClick(title) { if (voice.recording) finish() else if (Pref.on(Pref.CIRCLE)) open(false) else if (begin()) locked = true; true }
+                    customActions = listOf(CustomAccessibilityAction(if (circle) "Переключить на голосовое" else "Переключить на кружок") { if (!voice.recording) change(); true })
+                }
                 .pointerInput(Unit) {
                     val up = with(density) { 60.dp.toPx() }
                     val left = with(density) { 90.dp.toPx() }
                     awaitEachGesture {
                         val down = awaitFirstDown()
                         down.consume()
-                        if (!begin()) return@awaitEachGesture
-                        while (true) {
-                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id }
-                            if (change == null) { cancel(); break }
-                            val move = change.position - down.position
+                        if (bins > 0) return@awaitEachGesture
+                        val again = voice.recording && locked // the finger came back to a locked recording
+                        var filming = false
+                        var last = down.position
+                        /** True when the finger is up, null when the system took it away */
+                        suspend fun AwaitPointerEventScope.next(): Boolean? {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return null
+                            last = change.position
                             val released = change.changedToUp()
+                            if (!released && change.isConsumed) return null
                             change.consume()
+                            return released
+                        }
+                        // A short touch is a tap
+                        var gone = false
+                        val tapped = withTimeoutOrNull(180) {
+                            var end = next()
+                            while (end == false) end = next()
+                            gone = end == null
+                            true
+                        } == true
+                        if (gone) return@awaitEachGesture
+                        if (tapped) {
+                            if (again) finish() else change()
+                            return@awaitEachGesture
+                        }
+                        rise = 0f
+                        aside = false
+                        if (again) locked = false
+                        else if (Pref.on(Pref.CIRCLE)) {
+                            filming = granted(Manifest.permission.CAMERA) && granted(Manifest.permission.RECORD_AUDIO)
+                            open(filming)
+                            if (!filming) return@awaitEachGesture
+                        } else if (!begin()) return@awaitEachGesture
+                        touch.performHapticFeedback(HapticFeedbackType.LongPress)
+                        while (true) {
                             // The stronger direction wins
-                            val high = -move.y / up
-                            val far = -move.x / left
+                            val high = (down.position.y - last.y) / up
+                            val far = (down.position.x - last.x) / left
                             rise = if (high >= far) high.coerceIn(0f, 1f) else 0f
                             aside = far > high && far >= 1f
-                            if (released) {
-                                if (rise >= 1f) { locked = true; rise = 0f }
-                                else if (aside) cancel()
-                                else if (change.uptimeMillis - down.uptimeMillis < 350) {
-                                    cancel()
-                                    Toast.makeText(context, "Удерживай, чтобы записать", Toast.LENGTH_SHORT).show()
-                                } else finish()
-                                break
-                            }
+                            if (filming) { hold.rise = rise; hold.aside = aside }
+                            val end = next()
+                            if (end == false) continue
+                            // Taken away, for example by a call: the recording is kept
+                            val stay = end == null || rise >= 1f
+                            if (filming) hold.state = if (stay) CircleHold.State.FREE else if (aside) CircleHold.State.CANCEL else CircleHold.State.SEND
+                            else if (stay) locked = voice.recording
+                            else if (aside) cancel()
+                            else finish()
+                            rise = 0f
+                            aside = false
+                            break
                         }
                     }
                 }, contentAlignment = Alignment.Center
-        ) { Turning("send", false, "Голосовое сообщение", Color.White, 24.dp, from = fromArrow) }
+        ) {
+            // The microphone turns into the arrow on one drawing and into the camera on another. Both begin with the same microphone
+            if (kept || !circle && !turned) Turning("send", kept, title, Color.White, 24.dp, from = !turned && !voice.recording && fromArrow)
+            else Turning("camera", circle, title, Color.White, 24.dp, from = !turned && circle)
+        }
     }
 }
 
@@ -745,7 +817,9 @@ private fun Bubble(
                                 "call" -> onCall()
                                 "circle" -> if (store.isHere(msg)) { voice.stopPlaying(); watching = !watching } else store.download(user, msg.id)
                             }
-                        }, onLongClick = { menu = true }, onLongClickLabel = "Действия с сообщением", onDoubleClick = love)
+                        }, onLongClick = { menu = true }, onLongClickLabel = "Действия с сообщением",
+                            // Media opens on the first tap, so there nothing waits for a second one
+                            onDoubleClick = if (msg.kind in listOf("photo", "video", "file", "circle", "call")) null else love)
                         .padding(horizontal = if (bare) 2.dp else 13.dp, vertical = if (bare) 2.dp else 9.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -1026,19 +1100,25 @@ private fun shareFile(context: Context, store: ChatStore, msg: OnlineMessage) = 
 }
 
 @Composable
-private fun MovieViewer(file: File, onClose: () -> Unit) {
+private fun MovieViewer(file: File, preview: String?, onClose: () -> Unit) {
     val context = LocalContext.current
-    Box(Modifier.fillMaxSize().background(Color.Black).clickable(enabled = false) {}, contentAlignment = Alignment.Center) {
+    val open = remember { Animatable(if (Pref.calm) 1f else 0f) }
+    LaunchedEffect(Unit) { open.animateTo(1f, tween(240, easing = Ease)) }
+    var playing by remember { mutableStateOf(false) } // until the first frame the picture from the chat is shown
+    val poster = remember(preview) { preview?.let { Pictures.avatar(it) } }
+    Box(Modifier.fillMaxSize().graphicsLayer { alpha = open.value }.background(Color.Black).clickable(enabled = false) {}, contentAlignment = Alignment.Center) {
         AndroidView({ ctx ->
             VideoView(ctx).apply {
                 val controls = MediaController(ctx)
                 controls.setAnchorView(this)
                 setMediaController(controls)
                 setOnPreparedListener { start() }
+                setOnInfoListener { _, what, _ -> if (what == android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) playing = true; false }
                 setOnErrorListener { _, _, _ -> Toast.makeText(ctx, "Не удалось открыть видео", Toast.LENGTH_SHORT).show(); onClose(); true }
                 setVideoPath(file.path)
             }
         }, onRelease = { it.stopPlayback() })
+        if (!playing && poster != null) Image(poster, null, Modifier.fillMaxSize().graphicsLayer { scaleX = 0.92f + 0.08f * open.value; scaleY = scaleX }, contentScale = ContentScale.Fit)
         Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             GlassIcon(Icons.Rounded.Close, "Закрыть", onClick = onClose)
             if (Build.VERSION.SDK_INT >= 29) GlassIcon(Icons.Outlined.Download, "Сохранить в галерею") {
@@ -1059,10 +1139,11 @@ private fun PhotoViewer(id: String, file: File, onClose: () -> Unit) {
     val open = remember { Animatable(if (Pref.calm) 1f else 0f) }
     var space by remember { mutableStateOf(Rect.Zero) }
     val from = remember { Dust.rect("photo-$id") }
-    LaunchedEffect(Unit) { open.animateTo(1f, tween(260)) }
+    val ready = picture != null
+    LaunchedEffect(ready) { if (ready) open.animateTo(1f, tween(260, easing = Ease)) }
     val close: () -> Unit = {
         scope.launch {
-            if (!Pref.calm) { zoom = 1f; open.animateTo(0f, tween(220)) }
+            if (!Pref.calm) { zoom = 1f; open.animateTo(0f, tween(220, easing = Ease)) }
             onClose()
         }
     }

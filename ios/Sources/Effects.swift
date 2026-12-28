@@ -201,7 +201,7 @@ struct Sprite: View {
         if Pref.isCalm {
             canvas(rest)
         } else {
-            TimelineView(.animation(minimumInterval: 1 / 40)) { time in
+            TimelineView(.animation) { time in
                 let passed = time.date.timeIntervalSince(began) / seconds
                 canvas(loops ? passed.truncatingRemainder(dividingBy: 1) : min(1, max(0, passed)))
             }

@@ -99,7 +99,7 @@ final class ChatTests: XCTestCase {
         try await wait("кружок назад") { back("circle")?.localFile != nil }
 
         // Every vector animation opens, and a chat keeps its own background
-        for name in ["bell", "bin", "call", "chats", "circle", "download", "eye", "lock", "people", "pin", "play", "plus", "profile", "search", "send", "settings", "smile", "status", "typing", "friend", "under"] + Motion.reactions.values {
+        for name in ["bell", "bin", "call", "camera", "chats", "download", "eye", "lock", "people", "pin", "play", "plus", "profile", "search", "send", "settings", "smile", "status", "typing", "friend", "under"] + Motion.reactions.values {
             XCTAssertNotNil(Motion.load(name, .red, .white), "Анимация \(name)")
         }
         var wall = Wall()

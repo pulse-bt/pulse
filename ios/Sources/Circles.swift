@@ -167,6 +167,7 @@ private struct CameraPreview: UIViewRepresentable {
 
 struct CircleRecorder: View {
     let tone: PersonTone
+    @ObservedObject var hold: CircleHold
     let onClip: (VideoMaker.Clip) -> Void
     @Environment(\.dismiss) private var dismiss
     @StateObject private var camera = CircleCamera()
@@ -195,6 +196,13 @@ struct CircleRecorder: View {
                 Text(making ? "Готовим…" : clock).font(.title3.weight(.medium)).monospacedDigit().foregroundColor(.ink)
             }
             Spacer()
+            if hold.state == .held && camera.problem == nil {
+                VStack(spacing: 12) {
+                    MotionIcon(name: "lock", play: .turn(hold.rise >= 1), tint: hold.rise >= 1 ? tone.text : .ink, size: 28)
+                    Text(CircleHold.hint(hold.rise, hold.aside)).font(.footnote).foregroundColor(hold.aside ? .danger : .quiet)
+                }
+                .frame(height: 92)
+            } else {
             HStack(alignment: .top) {
                 action("Отмена", "xmark", false) { close() }
                 if camera.problem == nil {
@@ -202,12 +210,18 @@ struct CircleRecorder: View {
                     action("Отправить", "arrow.up", true, send).disabled(making || (!camera.recording && !camera.full))
                 }
             }
+            .frame(height: 92, alignment: .top)
+            }
         }
         .buttonStyle(.plain)
         .padding(24)
         .frame(maxWidth: .infinity)
         .background(Color.paper.ignoresSafeArea())
         .onAppear { camera.start() }
+        .onChange(of: hold.state) { state in
+            if state == .cancel { close() }
+            if state == .send, camera.problem == nil { if camera.recording || camera.full { send() } else { close() } }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in if !making { close() } }
         .interactiveDismissDisabled()
     }
@@ -338,8 +352,18 @@ struct CircleMessage: View {
 struct MovieViewer: View {
     @Environment(\.dismiss) private var dismiss
     let url: URL
+    var poster: Data? = nil
     @State private var saved: String?
     @State private var player: AVPlayer?
+    @State private var open = false
+    @State private var playing = false // until the first frame the picture from the chat is shown
+
+    /// The system slides a screen in from below. This one appears where it is
+    static func atOnce(_ show: () -> Void) {
+        var plain = Transaction()
+        plain.disablesAnimations = true
+        withTransaction(plain, show)
+    }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -352,17 +376,34 @@ struct MovieViewer: View {
                 ShareLink(item: url) { GlassIcon(system: "square.and.arrow.up") }.accessibilityLabel("Поделиться")
             }
             .buttonStyle(.plain).padding(.horizontal, 14)
-            VideoPlayer(player: player)
+            ZStack {
+                VideoPlayer(player: player)
+                if !playing, let image = poster.flatMap(UIImage.init(data:)) { Image(uiImage: image).resizable().scaledToFit().allowsHitTesting(false).accessibilityHidden(true) }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scaleEffect(open ? 1 : 0.92)
         }
+        .opacity(open ? 1 : 0)
         .background(Color.black.ignoresSafeArea())
         .environment(\.colorScheme, .dark)
         .onAppear {
+            withAnimation(Pref.isCalm ? nil : .soft(0.24)) { open = true }
             guard player == nil else { return }
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-            try? AVAudioSession.sharedInstance().setActive(true)
-            player = AVPlayer(url: url)
-            player?.play()
+            let film = AVPlayer(url: url)
+            player = film
+            // Switching the sound takes a moment, the screen does not wait for it
+            DispatchQueue.global(qos: .userInitiated).async {
+                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+                try? AVAudioSession.sharedInstance().setActive(true)
+                DispatchQueue.main.async { if player === film { film.play() } }
+            }
         }
-        .onDisappear { player?.pause() }
+        .task {
+            while !playing, !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000)
+                if let film = player, film.currentTime().seconds > 0.03 || film.status == .failed { playing = true }
+            }
+        }
+        .onDisappear { player?.pause(); player = nil }
     }
 }

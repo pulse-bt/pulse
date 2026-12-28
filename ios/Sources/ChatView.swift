@@ -51,7 +51,7 @@ struct ChatView: View {
     }
 
     @State private var scroll = ChatScroll()
-    @State private var circles = 0
+    @StateObject private var hold = CircleHold()
     @State private var pins = 1
     @State private var wasTyped = false // the microphone and the arrow are one icon that turns
     @ObservedObject private var walls = Walls.shared
@@ -198,12 +198,12 @@ struct ChatView: View {
             .ignoresSafeArea()
         }
         .fullScreenCover(isPresented: $circling) {
-            CircleRecorder(tone: tone) { clip in
+            CircleRecorder(tone: tone, hold: hold) { clip in
                 mesh.notice = mesh.sendFile(clip.url, kind: "circle", name: "circle.mp4", in: chatId, ttl: ttl, replyTo: replyTo, preview: clip.preview, size: clip.size, duration: clip.duration)
                 replyTo = nil
             }
         }
-        .fullScreenCover(item: $movie) { msg in if let url = msg.localFile { MovieViewer(url: url) } }
+        .fullScreenCover(item: $movie) { msg in if let url = msg.localFile { MovieViewer(url: url, poster: msg.preview) } }
         .quickLookPreview($document)
         .sheet(item: $fileCard) { msg in FileSheet(msg: msg, onSave: { later { exporting = msg } }, onOpen: { later { document = msg.localFile } }) }
         .sheet(item: $exporting) { msg in if let url = msg.localFile { ExportPicker(url: url).ignoresSafeArea() } }
@@ -404,13 +404,6 @@ struct ChatView: View {
                                 withAnimation(.snappy) { stickers.toggle() }
                                 focused = !stickers
                             }
-                            fieldButton("circle", .once(circles), "Записать кружок") {
-                                circles += 1
-                                stickers = false
-                                focused = false
-                                mesh.voiceAndNotify.stopPlaying()
-                                circling = true
-                            }
                         }
                     }
                         .padding(.trailing, canSend ? 16 : 4)
@@ -422,7 +415,12 @@ struct ChatView: View {
                     Button(action: send) { SendIcon(tone: tone, arrow: true, from: wasTyped, check: editing != nil) }
                         .buttonStyle(.plain).accessibilityLabel(editing != nil ? "Сохранить" : "Отправить")
                 } else {
-                    VoiceRecorder(voice: mesh.voiceAndNotify, tone: tone, fromArrow: wasTyped) { clip in
+                    VoiceRecorder(voice: mesh.voiceAndNotify, tone: tone, fromArrow: wasTyped, hold: hold, onCircle: {
+                        stickers = false
+                        focused = false
+                        mesh.voiceAndNotify.stopPlaying()
+                        circling = true
+                    }) { clip in
                         mesh.sendVoice(clip, in: chatId, ttl: ttl, replyTo: replyTo)
                         replyTo = nil
                     }
@@ -488,7 +486,7 @@ struct ChatView: View {
         guard let url = msg.localFile else { return mesh.download(msg) }
         focused = false
         _ = url
-        if msg.kind == "video" { movie = msg } else { fileCard = msg }
+        if msg.kind == "video" { MovieViewer.atOnce { movie = msg } } else { fileCard = msg }
     }
     /// The next window opens only after the last one is gone
     private func later(_ run: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: run) }
@@ -526,17 +524,34 @@ private struct SendIcon: View {
     }
 }
 
-/// Hold to record. Letting go sends it, on the left deletes it, at the lock leaves it recording. Until then the finger may come back
+/// The finger on the record button also steers the circle recorder, which stands on its own screen
+final class CircleHold: ObservableObject {
+    enum State { case free, held, send, cancel }
+    @Published var state = State.free
+    @Published var rise: CGFloat = 0
+    @Published var aside = false
+
+    static func hint(_ rise: CGFloat, _ aside: Bool) -> String { rise >= 1 ? "Отпусти: запись закрепится" : aside ? "Отпусти: запись удалится" : "Влево: отмена, вверх: закрепить" }
+}
+
+/// A tap changes the microphone to the camera and back. Hold to record: letting go sends it, on the left deletes it, at the lock leaves it recording.
+/// Holding again takes a locked recording off the lock.
 private struct VoiceRecorder: View {
     @ObservedObject var voice: VoiceAndNotifyManager
     let tone: PersonTone
     let fromArrow: Bool
+    let hold: CircleHold
+    let onCircle: () -> Void
     let onClip: (VoiceClip) -> Void
+    @AppStorage("pulse_record_circle") private var circle = false
+    @State private var turned = false // the camera has been on the button, so its icon goes on from there
     @State private var bins = 0 // the lid opens first, then the recording is gone
     @State private var drag: CGSize = .zero
     @State private var locked = false
     @State private var pressed = false
-    @State private var started = Date()
+    @State private var again = false // the finger came back to a locked recording
+    @State private var filming = false
+    @State private var waiting: DispatchWorkItem? // still a tap
     @State private var hint: String?
     @GestureState private var holding = false
 
@@ -545,6 +560,7 @@ private struct VoiceRecorder: View {
     private var far: CGFloat { -drag.width / 90 }
     private var rise: CGFloat { high >= far ? min(1, max(0, high)) : 0 }
     private var aside: Bool { far > high && far >= 1 }
+    private var kept: Bool { locked && voice.isRecording }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -553,30 +569,25 @@ private struct VoiceRecorder: View {
                     Button(action: throwAway) { GlassMotion(name: "bin", play: .once(bins), tint: .danger) }.buttonStyle(.plain).accessibilityLabel("Удалить запись")
                 }
                 HStack(spacing: 10) {
-                    Circle().fill(Color.danger).frame(width: 9, height: 9)
+                    Circle().fill(Color.danger).frame(width: 8, height: 8)
                     Text(String(format: "%d:%02d", voice.recordingSeconds / 60, voice.recordingSeconds % 60)).monospacedDigit().foregroundColor(.ink)
                     Spacer()
-                    if locked {
-                        Image(systemName: "lock.fill").font(.footnote).foregroundColor(.quiet).accessibilityLabel("Запись закреплена")
-                    } else {
-                        Text(rise >= 1 ? "Отпусти: запись закрепится" : aside ? "Отпусти: запись удалится" : "Влево: отмена, вверх: закрепить")
-                            .font(.footnote).foregroundColor(aside ? .danger : .quiet).lineLimit(1).minimumScaleFactor(0.7)
-                    }
+                    Text(locked ? "Удерживай, чтобы открепить" : CircleHold.hint(rise, aside))
+                        .font(.footnote).foregroundColor(aside ? .danger : .quiet).lineLimit(1).minimumScaleFactor(0.7)
+                    if locked { Image(systemName: "lock.fill").font(.footnote).foregroundColor(.quiet).accessibilityLabel("Запись закреплена") }
                 }
                 .padding(.horizontal, 16).frame(height: 44).glass(Capsule())
             }
-            if locked {
-                Button(action: finish) { SendIcon(tone: tone, arrow: true, from: false) }.buttonStyle(.plain).accessibilityLabel("Отправить запись")
-            } else {
-                SendIcon(tone: tone, arrow: false, from: fromArrow)
-                    .scaleEffect(voice.isRecording ? 1.2 : 1)
-                    .animation(.snappy, value: voice.isRecording)
-                    .overlay(alignment: .top) { if voice.isRecording { lock } }
-                    .gesture(hold)
-                    .accessibilityLabel("Голосовое сообщение")
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { if allowed() { voice.startRecording(); locked = true } }
-            }
+            icon.frame(width: 44, height: 44).background(tone.fill, in: Circle())
+                .scaleEffect(voice.isRecording && !locked ? 1.2 : 1)
+                .animation(.soft(0.2), value: voice.isRecording && !locked)
+                .overlay(alignment: .top) { if voice.isRecording && !locked { lock } }
+                .contentShape(Circle())
+                .gesture(press)
+                .accessibilityLabel(kept ? "Отправить запись" : circle ? "Записать кружок" : "Голосовое сообщение")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { if kept { finish() } else if circle { film(held: false) } else if allowed() { voice.startRecording(); locked = true } }
+                .accessibilityAction(named: circle ? "Переключить на голосовое" : "Переключить на кружок") { if !voice.isRecording { change() } }
         }
         .overlay(alignment: .topTrailing) {
             if let hint = hint {
@@ -587,8 +598,14 @@ private struct VoiceRecorder: View {
         .onChange(of: voice.isRecording) { if !$0 { locked = false; drag = .zero } }
         .onChange(of: holding) { on in
             // The system took the finger away, for example for a call: the recording is kept
-            if !on { DispatchQueue.main.async { if pressed { pressed = false; drag = .zero; if voice.isRecording { locked = true } } } }
+            if !on { DispatchQueue.main.async { if pressed { lost() } } }
         }
+    }
+
+    /// The microphone turns into the arrow on one drawing and into the camera on another. Both begin with the same microphone
+    @ViewBuilder private var icon: some View {
+        if kept || !circle && !turned { MotionIcon(name: "send", play: .turn(kept), tint: .white, size: 25, from: turned ? false : fromArrow) }
+        else { MotionIcon(name: "camera", play: .turn(circle), tint: .white, size: 25, from: turned ? false : circle) }
     }
 
     private var lock: some View {
@@ -601,34 +618,82 @@ private struct VoiceRecorder: View {
         .offset(y: -88).allowsHitTesting(false).accessibilityHidden(true)
     }
 
-    private var hold: some Gesture {
+    private var press: some Gesture {
         DragGesture(minimumDistance: 0)
             .updating($holding) { _, on, _ in on = true }
             .onChanged { value in
                 if !pressed {
+                    guard bins == 0 else { return }
                     pressed = true
-                    started = Date()
+                    again = kept
                     drag = .zero
-                    guard allowed() else { return }
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    voice.startRecording()
+                    let start = DispatchWorkItem { waiting = nil; begin() }
+                    waiting = start
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: start)
                 }
-                guard voice.isRecording else { return }
                 let before = rise >= 1 || aside
                 drag = value.translation
-                if !before, rise >= 1 || aside { UIImpactFeedbackGenerator(style: .heavy).impactOccurred() }
+                if filming { hold.rise = rise; hold.aside = aside }
+                if waiting == nil, voice.isRecording || filming, !before, rise >= 1 || aside { UIImpactFeedbackGenerator(style: .heavy).impactOccurred() }
             }
             .onEnded { _ in
                 guard pressed else { return }
                 pressed = false
-                if voice.isRecording, rise >= 1 { locked = true; drag = .zero }
-                else if aside { cancel() }
-                else if Date().timeIntervalSince(started) < 0.35 {
-                    // isRecording is set a moment later, so cancel after it
-                    DispatchQueue.main.async { cancel() }
-                    if AVAudioSession.sharedInstance().recordPermission == .granted { say("Удерживай, чтобы записать") }
-                } else if voice.isRecording { finish() }
+                let up = rise >= 1, away = aside
+                drag = .zero
+                if let start = waiting {
+                    start.cancel()
+                    waiting = nil
+                    if again { finish() } else if !voice.isRecording { change() }
+                } else if filming {
+                    filming = false
+                    hold.state = up ? .free : away ? .cancel : .send
+                } else {
+                    // isRecording is set a moment after the start
+                    DispatchQueue.main.async {
+                        guard voice.isRecording else { return }
+                        if up { locked = true } else if away { cancel() } else { finish() }
+                    }
+                }
             }
+    }
+
+    private func begin() {
+        if again {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            withAnimation(.soft(0.2)) { locked = false }
+        } else if circle {
+            film(held: AVCaptureDevice.authorizationStatus(for: .video) == .authorized && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
+        } else if allowed() {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            voice.startRecording()
+        }
+    }
+
+    /// Without the finger the recorder shows its own buttons
+    private func film(held: Bool) {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        filming = held
+        hold.rise = 0
+        hold.aside = false
+        hold.state = held ? .held : .free
+        onCircle()
+    }
+
+    private func change() {
+        turned = true
+        circle.toggle()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        say(circle ? "Удерживай, чтобы снять кружок" : "Удерживай, чтобы записать голос")
+    }
+
+    private func lost() {
+        pressed = false
+        drag = .zero
+        waiting?.cancel()
+        waiting = nil
+        if filming { filming = false; hold.state = .free }
+        if voice.isRecording { locked = true }
     }
 
     private func allowed() -> Bool {
@@ -642,14 +707,14 @@ private struct VoiceRecorder: View {
     }
 
     private func say(_ text: String) {
-        withAnimation { hint = text }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { withAnimation { hint = nil } }
+        withAnimation(.soft(0.2)) { hint = text }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if hint == text { withAnimation(.soft(0.2)) { hint = nil } } }
     }
 
     private func throwAway() {
         guard bins == 0 else { return }
         bins = 1
-        DispatchQueue.main.asyncAfter(deadline: .now() + (Pref.isCalm ? 0 : 0.62)) { if bins > 0, voice.isRecording { cancel() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (Pref.isCalm ? 0 : 0.62)) { if bins > 0, voice.isRecording { cancel() } else { bins = 0 } }
     }
     private func cancel() { bins = 0; voice.cancelRecording(); locked = false; drag = .zero }
     private func finish() { bins = 0; voice.stopRecording(onFinished: onClip); locked = false; drag = .zero }
@@ -698,7 +763,8 @@ struct Bubble: View {
             VStack(alignment: msg.isFromMe ? .trailing : .leading, spacing: 4) {
                 bubble
                     .background { Spot(id: msg.id, picture: picture) }
-                    .onTapGesture(count: 2) { if online { love() } }
+                    // Media opens on the first tap, so there nothing waits for a second one
+                    .gesture(TapGesture(count: 2).onEnded { if online { love() } }, including: ["photo", "video", "file", "circle"].contains(msg.kind ?? "") || msg.imageData != nil ? .subviews : .all)
                     .overlay(alignment: .bottomTrailing) { if burst != nil { HeartBurst().offset(x: 30, y: 46) } }
                     .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 20, style: .continuous))
                     .contextMenu { menu }
@@ -1056,7 +1122,7 @@ struct PhotoViewer: View {
             .onTapGesture(count: 2) { if zoom > 1 { reset() } else { withAnimation(.snappy) { zoom = 2.5; baseZoom = 2.5 } } }
         }
         .ignoresSafeArea()
-        .onAppear { withAnimation(Pref.isCalm ? nil : .soft(0.38)) { open = true } }
+        .onAppear { withAnimation(Pref.isCalm ? nil : .soft(0.28)) { open = true } }
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape, close)
     }
@@ -1069,8 +1135,8 @@ struct PhotoViewer: View {
 
     private func close() {
         guard open else { return }
-        withAnimation(Pref.isCalm ? nil : .soft(0.32)) { open = false; zoom = 1; shift = .zero }
-        DispatchQueue.main.asyncAfter(deadline: .now() + (Pref.isCalm ? 0 : 0.3), execute: onClose)
+        withAnimation(Pref.isCalm ? nil : .soft(0.24)) { open = false; zoom = 1; shift = .zero }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (Pref.isCalm ? 0 : 0.24), execute: onClose)
     }
 
     private func reset() { withAnimation(.snappy) { zoom = 1; baseZoom = 1; shift = .zero; baseShift = .zero } }

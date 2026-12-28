@@ -457,7 +457,7 @@ struct GalleryView: View {
                         if media.isEmpty { empty("Здесь будут фото и видео") }
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
                             ForEach(media) { msg in
-                                Button { if msg.imageData != nil { photo = msg } else if msg.localFile != nil { movie = msg } else { mesh.download(msg) } } label: {
+                                Button { if msg.imageData != nil { photo = msg } else if msg.localFile != nil { MovieViewer.atOnce { movie = msg } } else { mesh.download(msg) } } label: {
                                     Color.card.aspectRatio(1, contentMode: .fit).overlay {
                                         if let image = (msg.imageData ?? msg.preview).flatMap(AvatarCache.image) { Image(uiImage: image).resizable().scaledToFill() }
                                     }
@@ -489,7 +489,7 @@ struct GalleryView: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } } }
         }
         .overlay { if let msg = photo { PhotoViewer(id: "gallery-" + msg.id, data: msg.imageData ?? Data()) { photo = nil } } }
-        .fullScreenCover(item: $movie) { msg in if let url = msg.localFile { MovieViewer(url: url) } }
+        .fullScreenCover(item: $movie) { msg in if let url = msg.localFile { MovieViewer(url: url, poster: msg.preview) } }
         .sheet(item: $file) { msg in if let url = msg.localFile { ExportPicker(url: url).ignoresSafeArea() } }
     }
 

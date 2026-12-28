@@ -60,6 +60,7 @@ object Pref {
     const val HIDE = "hide_ip"
     const val CALM = "calm"
     const val LOCK = "lock"
+    const val CIRCLE = "record_circle"
 
     fun start(context: Context) { app = context }
 
