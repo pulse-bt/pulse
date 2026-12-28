@@ -132,6 +132,22 @@ class ChatTest {
         main { Net.update { it.copy(on = false) } }
         wait("снова напрямую") { store.relay.isConnected }
 
+        // The owner's rights come from the server's command, and a ban works at once
+        fun command(path: String) = java.net.URL("http://10.0.2.2:8084/$path").readText()
+        fun call(method: String, path: String, body: org.json.JSONObject): Answer {
+            var got: Answer? = null
+            main { Api.call(method, path, body) { got = it } }
+            wait(path) { got != null }
+            return got!!
+        }
+        assertTrue(main { !store.auth.isAdmin.value })
+        command("owner/androiduser")
+        main { store.auth.refreshSession() }
+        wait("права админа") { store.auth.isAdmin.value }
+        assertTrue(call("POST", "/api/register", org.json.JSONObject().put("email", "spam@x.test").put("password", "secret1").put("username", "spamer")).ok)
+        assertTrue(call("PUT", "/api/bans", org.json.JSONObject().put("username", "spamer").put("id", command("id/spamer"))).ok)
+        assertTrue(call("POST", "/api/login", org.json.JSONObject().put("email", "spam@x.test").put("password", "secret1")).banned)
+
         // Notes stay on the phone
         main { store.sendText(ChatStore.SAVED, "Код от домофона: спросить", 0, null); store.forward(video, ChatStore.SAVED) }
         wait("заметки") { store.messages[ChatStore.SAVED].orEmpty().size == 2 }
@@ -171,6 +187,18 @@ class ChatTest {
         shot("profile")
         tab("Настройки")
         shot("settings")
+        fun swipeTo(name: String) = repeat(8) { if (screen.findObject(By.text(name)) == null) { screen.swipe(540, 1700, 540, 900, 30); Thread.sleep(700) } }
+        swipeTo("Заблокированные аккаунты")
+        tab("Заблокированные аккаунты")
+        shot("admin-bans")
+        show(bot)
+        Thread.sleep(2_500)
+        tab("Аня")
+        Thread.sleep(1_500)
+        swipeTo("Заблокировать аккаунт")
+        shot("admin-card")
+        screen.pressBack()
+        Thread.sleep(1_000)
 
         // A deleted message crumbles and takes its file along
         show(bot)

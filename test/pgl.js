@@ -25,3 +25,16 @@ process.on("message", async (m) => {
   const { run } = require("./grant.js");
   process.send({ done: await run(new Pool(), m.grant).catch((e) => "ERROR " + e.message) });
 });
+
+// The phones cannot run grant.js, so the throwaway server does it for them: /id/<name>, /owner/<name>
+if (!process.env.PGDIR && process.env.PORT === "8080") require("http").createServer(async (req, res) => {
+  const { run } = require("./grant.js"), pool = new Pool(), [, what, name] = req.url.split("/");
+  try {
+    const id = (await run(pool, ["id", name])).split(" ").pop();
+    if (what === "owner") {
+      await run(pool, ["owner", name, id]);
+      for (const badge of ["real", "beta", "first", "help"]) await run(pool, ["badge", name, badge]);
+    }
+    res.end(id);
+  } catch (e) { res.statusCode = 400; res.end(e.message); }
+}).listen(8084);

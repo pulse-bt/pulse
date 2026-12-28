@@ -155,6 +155,29 @@ final class ChatTests: XCTestCase {
         Net.shared.update { $0.on = false }
         try await wait("снова напрямую") { mesh.onlineRelay.isConnected }
 
+        // The admin's screens, and a real ban through them
+        func command(_ path: String) async throws -> String {
+            String(decoding: try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:8084/" + path)!).0, as: UTF8.self)
+        }
+        let hidden = auth.isAdmin
+        XCTAssertFalse(hidden)
+        _ = try await command("owner/iosuser")
+        await auth.refreshSession(mesh.crypto)
+        XCTAssertTrue(auth.isAdmin)
+        mesh.withPeer("echobot", refresh: true) { _ in }
+        try await wait("айди для админа") { mesh.profiles["echobot"]?.account_id != nil }
+        if let profile = mesh.profiles["echobot"] {
+            try await shot(ScrollView { AdminCard(profile: profile) {}.padding(18) }.background(Color.paper).environmentObject(mesh).environmentObject(auth), "admin-card")
+        }
+        let made = await API.call("POST", "/api/register", ["email": "spam@x.test", "password": "secret1", "username": "spamer", "display_name": "Спам"])
+        XCTAssertTrue(made.ok, made.error ?? "")
+        let ban = await API.call("PUT", "/api/bans", ["username": "spamer", "id": try await command("id/spamer")])
+        XCTAssertTrue(ban.ok, ban.error ?? "")
+        let again = await API.call("POST", "/api/login", ["email": "spam@x.test", "password": "secret1"])
+        XCTAssertTrue(again.banned)
+        try await shot(NavigationStack { BansView() }.environmentObject(mesh).environmentObject(auth), "admin-bans")
+        try await shot(NavigationStack { MyProfileView() }.environmentObject(mesh).environmentObject(auth), "admin-profile")
+
         // Deleting a message deletes its file, and history survives a restart
         let gone = back("video")?.localFile
         if let msg = back("video") { mesh.delete(msg, forBoth: false) }
