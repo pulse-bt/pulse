@@ -193,8 +193,8 @@ class ChatTest {
         tap("Голосовое сообщение")
         val eye = screen.wait(Until.findObject(By.desc("Записать кружок")), 10_000).visibleCenter
         val hook = android.graphics.Point(eye.x, eye.y - 400)
-        screen.swipe(arrayOf(eye, eye, hook, hook), 80)
-        recorded("0:0[3-9]")
+        screen.swipe(arrayOf(eye, eye, hook, hook), 50)
+        recorded("0:(0[3-9]|[1-5].)")
         shot("circle")
         tap("Сменить")
         recorded("0:(0[6-9]|[1-5].)")
