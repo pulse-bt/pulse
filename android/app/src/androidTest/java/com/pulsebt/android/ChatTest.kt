@@ -221,6 +221,13 @@ class ChatTest {
         Thread.sleep(3_000)
         shot("call-video")
         assertEquals(1, phone("").getInt("camera"))
+        Thread.sleep(5_000)
+        val film = phone("")
+        Thread.sleep(5_000)
+        val later = phone("")
+        val speed = (later.getLong("bytes") - film.getLong("bytes")) * 8 / 5_000
+        android.util.Log.i("TestRunner", "video ${later.getInt("width")}x${later.getInt("height")}, ${(later.getInt("frames") - film.getInt("frames")) / 5} fps, $speed kbit/s")
+        assertTrue("Видео не доходит: $later", later.getInt("frames") > film.getInt("frames"))
         tap("Свернуть звонок")
         Thread.sleep(1_000)
         shot("call-bar")

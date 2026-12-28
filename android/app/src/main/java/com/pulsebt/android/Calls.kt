@@ -449,11 +449,22 @@ object Calls {
         val track = videoTrack ?: return
         if (stage != Stage.LIVE || !startCamera()) return
         videoSender?.setTrack(track, false)
+        sharpen()
         cameraOn = true
         localVideo = track
         speaker(true)
         CallService.start(app) // now with the camera
         send(signal("cam").put("on", true))
+    }
+
+    /** Without this the picture starts at 300 kbit/s, and every weak moment is paid for with sharpness alone */
+    private fun sharpen() {
+        pc?.setBitrate(null, 1_500_000, 4_000_000)
+        val sender = videoSender ?: return
+        val now = sender.parameters
+        now.degradationPreference = RtpParameters.DegradationPreference.BALANCED
+        now.encodings.forEach { it.maxBitrateBps = 3_500_000; it.maxFramerate = 30 }
+        sender.parameters = now
     }
 
     fun flipCamera() { capturer?.switchCamera(null) }

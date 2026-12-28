@@ -439,12 +439,23 @@ final class CallCenter: NSObject, ObservableObject {
                 guard ok else { self.mesh?.notice = "Разреши Pulse доступ к камере в настройках iPhone"; return }
                 guard self.isBusy, let track = self.videoTrack, self.startCamera() else { return }
                 self.videoSender?.track = track
+                self.sharpen()
                 self.cameraOn = true
                 self.localVideo = track
                 self.setLoud(true)
                 self.send(CallSignal(t: "cam", on: true))
             }
         }
+    }
+
+    /// Without this the picture starts at 300 kbit/s, and every weak moment is paid for with sharpness alone
+    private func sharpen() {
+        _ = pc?.setBweMinBitrateBps(nil, currentBitrateBps: 1_500_000, maxBitrateBps: 4_000_000)
+        guard let sender = videoSender else { return }
+        let now = sender.parameters
+        now.degradationPreference = NSNumber(value: RTCDegradationPreference.balanced.rawValue)
+        now.encodings.forEach { $0.maxBitrateBps = 3_500_000; $0.maxFramerate = 30 }
+        sender.parameters = now
     }
 
     func flipCamera() {
@@ -463,7 +474,8 @@ final class CallCenter: NSObject, ObservableObject {
         return true
     }
     private static func distance(_ format: AVCaptureDevice.Format) -> Int32 {
-        abs(CMVideoFormatDescriptionGetDimensions(format.formatDescription).width - 1280)
+        let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        return abs(size.width - 1280) + abs(size.height - 720)
     }
 
     // MARK: Sound

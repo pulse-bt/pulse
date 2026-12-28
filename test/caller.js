@@ -1,7 +1,7 @@
 // The bot's phone: answers calls and makes them with a real WebRTC connection. Signals as in Calls.swift and Calls.kt
 const crypto = require("crypto"), http = require("http");
-const { RTCPeerConnection, nonstandard: { RTCAudioSource, RTCAudioSink } } = require("@roamhq/wrtc");
-const stats = { live: 0, heard: 0, camera: 0, last: "" }, dev = "bot-device";
+const { RTCPeerConnection, nonstandard: { RTCAudioSource, RTCAudioSink, RTCVideoSink } } = require("@roamhq/wrtc");
+const stats = { live: 0, heard: 0, camera: 0, last: "", width: 0, height: 0, frames: 0, bytes: 0 }, dev = "bot-device";
 let now = null;
 
 module.exports = (send) => { // send(user, call, signal)
@@ -16,10 +16,15 @@ module.exports = (send) => { // send(user, call, signal)
     me.sound = track;
     pc.onicecandidate = ({ candidate: c }) => c && c.candidate && send(user, call, { t: "ice", dev, sdp: c.candidate, mid: c.sdpMid, idx: c.sdpMLineIndex });
     pc.ontrack = ({ track }) => { if (track.kind === "audio") { me.sink = new RTCAudioSink(track); me.sink.ondata = () => stats.heard++; } };
+    pc.addEventListener("track", ({ track }) => {
+      if (track.kind !== "video") return;
+      me.film = new RTCVideoSink(track);
+      me.film.onframe = ({ frame }) => { stats.frames++; stats.width = frame.width; stats.height = frame.height; };
+    });
     pc.onconnectionstatechange = () => { console.log("call", pc.connectionState); if (pc.connectionState === "connected") stats.live++; };
     return (now = me);
   }
-  const close = () => { if (!now) return; clearInterval(now.timer); now.sink?.stop(); now.sound.stop(); now.pc.close(); now = null; };
+  const close = () => { if (!now) return; clearInterval(now.timer); now.sink?.stop(); now.film?.stop(); now.sound.stop(); now.pc.close(); now = null; };
   const flush = async () => { now.ready = true; for (const c of now.early.splice(0)) await now.pc.addIceCandidate(c); };
 
   http.createServer(async (req, res) => {
@@ -33,6 +38,7 @@ module.exports = (send) => { // send(user, call, signal)
       await me.pc.setLocalDescription(offer);
     }
     if (what === "hang" && now) { send(now.user, now.call, { t: "end", dev }); close(); }
+    if (now) for (const r of (await now.pc.getStats()).values()) if (r.type === "inbound-rtp" && r.kind === "video") stats.bytes = r.bytesReceived;
     res.end(JSON.stringify(stats));
   }).listen(8085);
 
