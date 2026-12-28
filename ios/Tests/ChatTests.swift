@@ -21,6 +21,10 @@ final class ChatTests: XCTestCase {
         window.rootViewController = UIHostingController(rootView: view)
         window.makeKeyAndVisible()
         try await Task.sleep(nanoseconds: 2_500_000_000)
+        func scrolls(_ v: UIView) -> [UIScrollView] { ((v as? UIScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrolls) }
+        for v in scrolls(window) where v.bounds.height > 300 {
+            print("got scroll \(name): offset \(v.contentOffset.y) content \(v.contentSize.height) height \(v.bounds.height) insets \(v.adjustedContentInset.top) \(v.adjustedContentInset.bottom)")
+        }
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
         try image.pngData()?.write(to: URL(fileURLWithPath: "/tmp/pulse-shots/\(name).png"))
         window.isHidden = true
