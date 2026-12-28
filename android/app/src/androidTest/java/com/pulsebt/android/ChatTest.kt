@@ -373,6 +373,18 @@ class ChatTest {
         main { store.setMuted("echobot2", false); store.archive("echobot2", true); store.sendText("echobot2", "из архива", 0, null) }
         wait("чат вернулся из архива") { store.room("echobot2")?.archived == false }
 
+        // My own name for a person is shown here and never goes along with a message. Silence for an hour ends by itself
+        main {
+            store.setNick("echobot2", "Анюта")
+            store.sendText("echobot2", "имя", 0, null)
+            store.setMuted("echobot2", true, 1)
+            assertTrue(store.name("echobot2") == "Анюта" && store.isMuted("echobot2"))
+            store.setMuted("echobot2", false)
+        }
+        wait("ответ с именем") { store.messages["echobot2"]!!.any { !it.mine && it.text == "имя" } }
+        assertEquals("Аня", main { store.messages["echobot2"]!!.last { !it.mine && it.text == "имя" }.author })
+        main { store.setNick("echobot2", ""); assertEquals("Аня", store.name("echobot2")) }
+
         // Nothing can be written to a blocked person
         main { store.setBlocked("echobot2", true) }
         show("echobot2")

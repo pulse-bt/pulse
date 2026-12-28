@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.Block
@@ -69,6 +70,7 @@ fun PersonSheet(store: ChatStore, user: String, onMessage: () -> Unit, onClose: 
     val blocked = store.isBlocked(user)
     var walls by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
+    var naming by remember { mutableStateOf(false) }
     LaunchedEffect(user) { store.withPeer(user, refresh = true) }
     val call = rememberCaller(user)
     var card by remember { mutableStateOf<Badge?>(null) }
@@ -101,6 +103,7 @@ fun PersonSheet(store: ChatStore, user: String, onMessage: () -> Unit, onClose: 
                 if (!person?.extraNames.isNullOrEmpty()) Field("Другие имена", person!!.extraNames.joinToString { "@$it" })
             }
             CardGroup {
+                CardRow("Своё имя", Icons.Outlined.Edit, onClick = { naming = true }, note = store.nick(user).ifEmpty { null })
                 CardRow("Фон чата", Icons.Outlined.Wallpaper, onClick = { walls = true })
                 if (!store.messages[user].isNullOrEmpty()) CardRow("Очистить переписку", Icons.Outlined.DeleteSweep, soft.danger, { clearing = true })
                 CardRow(if (blocked) "Разблокировать" else "Заблокировать", Icons.Outlined.Block, if (blocked) soft.ink else soft.danger, { store.setBlocked(user, !blocked) })
@@ -113,6 +116,15 @@ fun PersonSheet(store: ChatStore, user: String, onMessage: () -> Unit, onClose: 
     }
     card?.let { BadgeCard(it) { card = null } }
     if (walls) WallSheet(user, store.tone(user)) { walls = false }
+    if (naming) {
+        var name by remember { mutableStateOf(store.nick(user)) }
+        AlertDialog(
+            onDismissRequest = { naming = false }, title = { Text("Своё имя") },
+            text = { androidx.compose.material3.OutlinedTextField(name, { name = it.take(40) }, singleLine = true, placeholder = { Text(person?.name ?: "@$user") }, supportingText = { Text("Видишь только ты") }) },
+            confirmButton = { TextButton(onClick = { store.setNick(user, name); naming = false }) { Text("Сохранить") } },
+            dismissButton = { TextButton(onClick = { naming = false }) { Text("Отмена") } }
+        )
+    }
     if (clearing) {
         AlertDialog(
             onDismissRequest = { clearing = false }, title = { Text("Очистить переписку?") }, text = { Text("Она исчезнет с этого телефона.") },

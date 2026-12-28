@@ -485,7 +485,7 @@ struct BlockedView: View {
                 CardGroup {
                     ForEach(names, id: \.self) { name in
                         HStack(spacing: 12) {
-                            Avatar(name: mesh.profiles[name]?.display_name ?? name, tone: mesh.tone(name), photo: mesh.profiles[name]?.avatarImageData, size: 38)
+                            Avatar(name: mesh.profiles[name]?.shownName ?? name, tone: mesh.tone(name), photo: mesh.profiles[name]?.avatarImageData, size: 38)
                             Text("@\(name)").foregroundColor(.ink)
                             Spacer()
                             Button("Вернуть") { mesh.setBlocked(false, name) }.foregroundColor(.brand).frame(minHeight: 44)

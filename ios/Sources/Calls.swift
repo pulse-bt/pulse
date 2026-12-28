@@ -191,7 +191,7 @@ final class CallCenter: NSObject, ObservableObject {
         } else { finish("Звонок завершён") }
     }
 
-    private var name: String { mesh?.profiles[user]?.display_name ?? "@\(user)" }
+    private var name: String { mesh?.profiles[user]?.shownName ?? "@\(user)" }
 
     private func begin(_ user: String, call: String, outgoing: Bool, _ stage: Stage) {
         clean()
@@ -667,10 +667,10 @@ struct CallView: View {
             if panel {
                 VStack(spacing: video ? 0 : 6) {
                     if !video {
-                        Avatar(name: profile?.display_name ?? call.user, tone: tone, photo: profile?.avatarImageData, size: 118)
+                        Avatar(name: profile?.shownName ?? call.user, tone: tone, photo: profile?.avatarImageData, size: 118)
                             .background { Waves(on: call.isBusy) }.padding(.top, 70).padding(.bottom, 24)
                     }
-                    Text(profile?.display_name ?? "@\(call.user)").font(.system(size: video ? 17 : 32, weight: .semibold)).lineLimit(1).padding(.horizontal, video ? 52 : 0)
+                    Text(profile?.shownName ?? "@\(call.user)").font(.system(size: video ? 17 : 32, weight: .semibold)).lineLimit(1).padding(.horizontal, video ? 52 : 0)
                     Group { if let since = call.since { CallTimer(since: since, note: video ? nil : "зашифрован") } else { Text(status) } }
                         .font(video ? .subheadline : .body).opacity(0.85)
                     if call.weak { Text("Плохая связь").font(video ? .footnote : .subheadline).opacity(0.85) }

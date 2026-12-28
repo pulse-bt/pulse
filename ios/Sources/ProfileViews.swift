@@ -14,6 +14,8 @@ struct PersonView: View {
     @State private var gallery = false
     @State private var walls = false
     @State private var card: Badge?
+    @State private var naming = false
+    @State private var nick = ""
 
     var body: some View {
         let profile = mesh.profiles[username]
@@ -22,9 +24,9 @@ struct PersonView: View {
         ScrollView {
             VStack(spacing: 22) {
                 VStack(spacing: 6) {
-                    Avatar(name: profile?.display_name ?? username, tone: tone, photo: profile?.avatarImageData, size: 128).padding(.bottom, 8)
+                    Avatar(name: profile?.shownName ?? username, tone: tone, photo: profile?.avatarImageData, size: 128).padding(.bottom, 8)
                     HStack(spacing: 6) {
-                        Text(profile?.display_name ?? "@\(username)").font(.title.weight(.semibold)).foregroundColor(.ink)
+                        Text(profile?.shownName ?? "@\(username)").font(.title.weight(.semibold)).foregroundColor(.ink)
                         if let badge = profile?.shownBadge { Button { card = badge } label: { BadgeView(badge: badge, size: 26) } }
                     }
                     Text(profile?.statusText ?? "").foregroundColor(.quiet)
@@ -47,6 +49,7 @@ struct PersonView: View {
                     }
                 }
                 CardGroup {
+                    Button { nick = Nick.of(username) ?? ""; naming = true } label: { CardRow(title: "Своё имя", icon: "pencil") }
                     Button { walls = true } label: { CardRow(title: "Фон чата", icon: "paintpalette") }
                     if mesh.messagesByChat[MeshManager.onlinePrefix + username]?.isEmpty == false {
                         Button { gallery = true } label: { CardRow(title: "Фото, видео и файлы", icon: "photo.on.rectangle") }
@@ -73,6 +76,11 @@ struct PersonView: View {
         .sheet(item: $card) { BadgeCard(badge: $0) }
         .sheet(isPresented: $gallery) { GalleryView(chatId: MeshManager.onlinePrefix + username) }
         .sheet(isPresented: $walls) { WallSheet(chat: MeshManager.onlinePrefix + username, tone: mesh.tone(username)) }
+        .alert("Своё имя", isPresented: $naming) {
+            TextField(profile?.display_name ?? username, text: $nick)
+            Button("Сохранить") { Nick.set(username, nick); mesh.objectWillChange.send() }
+            Button("Отмена", role: .cancel) {}
+        } message: { Text("Видишь только ты") }
         .confirmationDialog("Очистить переписку на этом телефоне?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Очистить", role: .destructive) { mesh.clearChat(chatId: MeshManager.onlinePrefix + username) }
         }

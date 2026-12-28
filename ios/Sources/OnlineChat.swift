@@ -41,12 +41,17 @@ extension MeshManager {
         chatId.hasPrefix(Self.onlinePrefix) ? String(chatId.dropFirst(Self.onlinePrefix.count)) : nil
     }
 
-    func isMuted(_ username: String) -> Bool { UserDefaults.standard.bool(forKey: "pulse_mute_\(username.lowercased())") }
+    func isMuted(_ username: String) -> Bool {
+        let store = UserDefaults.standard, name = username.lowercased(), until = store.double(forKey: "pulse_until_\(name)")
+        return store.bool(forKey: "pulse_mute_\(name)") && (until == 0 || until > Date().timeIntervalSince1970)
+    }
     func isBlocked(_ username: String) -> Bool { UserDefaults.standard.bool(forKey: "pulse_block_\(username.lowercased())") }
     var blockedNames: [String] {
         UserDefaults.standard.dictionaryRepresentation().compactMap { $0.key.hasPrefix("pulse_block_") && $0.value as? Bool == true ? String($0.key.dropFirst(12)) : nil }.sorted()
     }
-    func setMuted(_ value: Bool, _ username: String) {
+    /// Zero hours: until it is switched back on
+    func setMuted(_ value: Bool, _ username: String, hours: Double = 0) {
+        UserDefaults.standard.set(value && hours > 0 ? Date().timeIntervalSince1970 + hours * 3600 : 0, forKey: "pulse_until_\(username.lowercased())")
         UserDefaults.standard.set(value, forKey: "pulse_mute_\(username.lowercased())")
         objectWillChange.send()
     }
@@ -178,7 +183,17 @@ extension MeshManager {
                 return OutboxItem(id: item.id, to: item.to == old ? new : item.to, envelope: envelope, chat: item.chat == room.id ? chatId : item.chat)
             }
             Walls.shared.move(room.id, chatId)
-            if isMuted(old) { setMuted(false, old); setMuted(true, new) }
+            if isMuted(old) {
+                let until = UserDefaults.standard.double(forKey: "pulse_until_\(old)")
+                setMuted(false, old)
+                setMuted(true, new)
+                UserDefaults.standard.set(until, forKey: "pulse_until_\(new)")
+            }
+            if let nick = Nick.of(old) { Nick.set(old, ""); Nick.set(new, nick) }
+            if let timer = UserDefaults.standard.object(forKey: "pulse_timer_\(room.id)") {
+                UserDefaults.standard.set(timer, forKey: "pulse_timer_\(chatId)")
+                UserDefaults.standard.removeObject(forKey: "pulse_timer_\(room.id)")
+            }
             if isBlocked(old) { flagBlocked(false, old); flagBlocked(true, new) }
             for group in rooms.compactMap({ peerUsername($0.id) }) where Self.isGroupKey(group) { memberRenamed(old, to: new, group) }
             profiles[old] = nil // somebody else may take the name one day

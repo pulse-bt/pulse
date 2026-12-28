@@ -24,6 +24,9 @@ enum TTLOption: Int, CaseIterable, Identifiable, Codable {
     case tenSeconds = 10
     case oneMinute = 60
     case fiveMinutes = 300
+    case day = 86_400
+    case week = 604_800
+    case month = 2_592_000
 
     var id: Int { rawValue }
 
@@ -33,6 +36,9 @@ enum TTLOption: Int, CaseIterable, Identifiable, Codable {
         case .tenSeconds: return "10 сек"
         case .oneMinute: return "1 мин"
         case .fiveMinutes: return "5 мин"
+        case .day: return "1 день"
+        case .week: return "7 дней"
+        case .month: return "30 дней"
         }
     }
 }

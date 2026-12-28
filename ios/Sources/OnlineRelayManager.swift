@@ -329,3 +329,16 @@ final class OnlineRelayManager: ObservableObject {
         }.resume()
     }
 }
+
+/// My own names for people, seen only on this phone
+enum Nick {
+    static func of(_ username: String) -> String? { UserDefaults.standard.string(forKey: "pulse_nick_\(username.lowercased())") }
+    static func set(_ username: String, _ name: String) {
+        let clean = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
+        UserDefaults.standard.set(clean.isEmpty ? nil : clean, forKey: "pulse_nick_\(username.lowercased())")
+    }
+}
+
+extension RemoteUserProfile {
+    var shownName: String { Nick.of(username) ?? display_name }
+}

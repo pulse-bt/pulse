@@ -43,7 +43,7 @@ struct ChatView: View {
     private var profile: RemoteUserProfile? { mesh.profiles[user] }
     private var group: ChatRoom? { mesh.groupRoom(user) }
     private var pinned: ChatMessage? { mesh.rooms.first { $0.id == chatId }?.pinnedId.flatMap { mesh.message($0, in: chatId) } }
-    private var title: String { profile?.display_name ?? mesh.rooms.first { $0.id == chatId }?.title ?? "@\(user)" }
+    private var title: String { profile?.shownName ?? mesh.rooms.first { $0.id == chatId }?.title ?? "@\(user)" }
     private var messages: [ChatMessage] {
         let all = mesh.messagesByChat[chatId] ?? []
         let q = query.trimmingCharacters(in: .whitespaces)
@@ -145,6 +145,7 @@ struct ChatView: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { if mesh.isBlocked(user) { blockedBar } else { composer } }
             .onAppear {
+                ttl = TTLOption(rawValue: UserDefaults.standard.integer(forKey: "pulse_timer_\(chatId)")) ?? .off
                 proxy.scrollTo("end", anchor: .bottom)
                 scroll.hold(1.5)
             }
@@ -345,9 +346,9 @@ struct ChatView: View {
         if last {
             let person = mesh.profiles[msg.senderId]
             Button { focused = false; mentioned = msg.senderId } label: {
-                Avatar(name: person?.display_name ?? msg.senderName, tone: mesh.tone(msg.senderId), photo: person?.avatarImageData, size: 34)
+                Avatar(name: person?.shownName ?? msg.senderName, tone: mesh.tone(msg.senderId), photo: person?.avatarImageData, size: 34)
             }
-            .buttonStyle(.plain).accessibilityLabel("Профиль: \(person?.display_name ?? msg.senderName)")
+            .buttonStyle(.plain).accessibilityLabel("Профиль: \(person?.shownName ?? msg.senderName)")
         } else {
             Color.clear.frame(width: 34, height: 1)
         }
@@ -437,7 +438,7 @@ struct ChatView: View {
                         if UIImagePickerController.isSourceTypeAvailable(.camera) {
                             Button { shoot { shooting = true } } label: { Label("Снять", systemImage: "camera") }.disabled(preparing)
                         }
-                        Picker(selection: $ttl) {
+                        Picker(selection: Binding(get: { ttl }, set: { ttl = $0; UserDefaults.standard.set($0.rawValue, forKey: "pulse_timer_\(chatId)") })) {
                             ForEach(TTLOption.allCases) { Text($0.label).tag($0) }
                         } label: { Label("Самоуничтожение", systemImage: "timer") }
                             .pickerStyle(.menu)
@@ -1115,9 +1116,9 @@ struct ForwardSheet: View {
                 } label: {
                     HStack(spacing: 12) {
                         if room.id == MeshManager.savedId { SavedAvatar(size: 40) } else {
-                            Avatar(name: mesh.profiles[user]?.display_name ?? room.title, tone: mesh.tone(user), photo: mesh.profiles[user]?.avatarImageData, size: 40)
+                            Avatar(name: mesh.profiles[user]?.shownName ?? room.title, tone: mesh.tone(user), photo: mesh.profiles[user]?.avatarImageData, size: 40)
                         }
-                        Text(mesh.profiles[user]?.display_name ?? room.title).foregroundColor(.ink)
+                        Text(mesh.profiles[user]?.shownName ?? room.title).foregroundColor(.ink)
                     }
                 }
                 .listRowBackground(Color.card)

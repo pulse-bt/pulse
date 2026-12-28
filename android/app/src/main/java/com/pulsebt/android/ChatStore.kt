@@ -149,6 +149,7 @@ class ChatStore(
         private set
     private val muted = mutableStateMapOf<String, Boolean>()
     private val blocked = mutableStateMapOf<String, Boolean>()
+    private val nicks = mutableStateMapOf<String, String>()
 
     /** The chat on screen, if any */
     var active: String? = null
@@ -169,6 +170,7 @@ class ChatStore(
 
     init {
         prefs.getStringSet("muted", null)?.forEach { muted[it] = true }
+        prefs.all.forEach { (key, value) -> if (key.startsWith("nick_") && value is String) nicks[key.drop(5)] = value }
         prefs.getStringSet("blocked", null)?.forEach { blocked[it] = true }
         notifications.createNotificationChannel(NotificationChannel("pulse_messages", "Сообщения", NotificationManager.IMPORTANCE_HIGH))
         notifications.createNotificationChannel(NotificationChannel("pulse_silent", "Сообщения без звука", NotificationManager.IMPORTANCE_LOW))
@@ -467,15 +469,32 @@ class ChatStore(
         user == SAVED -> "Избранное"
         isGroup(user) -> room(user)?.title ?: "Группа"
         user == username -> my.name.value
-        else -> people[user]?.name ?: "@$user"
+        else -> nicks[user] ?: people[user]?.name ?: "@$user"
     }
+
+    /** My own name for a person, seen only here */
+    fun nick(user: String) = nicks[user] ?: ""
+    fun setNick(user: String, name: String) {
+        val clean = name.trim().take(40)
+        if (clean.isEmpty()) nicks.remove(user) else nicks[user] = clean
+        prefs.edit().apply { if (clean.isEmpty()) remove("nick_$user") else putString("nick_$user", clean) }.apply()
+    }
+
+    /** The disappearing timer is kept for the chat */
+    fun timer(user: String): TTLOption = TTLOption.entries.firstOrNull { it.seconds == prefs.getInt("timer_$user", 0) } ?: TTLOption.OFF
+    fun setTimer(user: String, option: TTLOption) = prefs.edit().putInt("timer_$user", option.seconds).apply()
     val blockedNames: List<String> get() = blocked.keys.sorted()
     fun tone(user: String): Tone = Tone.of(user, if (user == SAVED) "#5a66b0" else people[user]?.color)
     val myTone: Tone get() = Tone.of(username, myColor)
 
-    fun isMuted(user: String) = muted[user] == true
+    fun isMuted(user: String) = muted[user] == true && prefs.getLong("mute_until_$user", Long.MAX_VALUE) > System.currentTimeMillis()
     fun isBlocked(user: String) = blocked[user] == true
-    fun setMuted(user: String, on: Boolean) = setFlag("muted", muted, user, on)
+    /** Zero hours: until it is switched back on */
+    fun setMuted(user: String, on: Boolean, hours: Int = 0) {
+        prefs.edit().apply { if (on && hours > 0) putLong("mute_until_$user", System.currentTimeMillis() + hours * 3_600_000L) else remove("mute_until_$user") }.apply()
+        if (on) muted.remove(user) // so that the screen notices a new time
+        setFlag("muted", muted, user, on)
+    }
     /** Blocks the person, not the name: every name known to have the same key goes together */
     fun setBlocked(user: String, on: Boolean) {
         val key = people[user]?.publicKey
@@ -566,7 +585,14 @@ class ChatStore(
                 OutboxItem(item.id, if (item.to == old) new else item.to, item.envelope, if (item.chat == old) new else item.chat)
             }
             Walls.move(app, old, new)
-            if (isMuted(old)) { setMuted(old, false); setMuted(new, true) }
+            if (isMuted(old)) {
+                val until = prefs.getLong("mute_until_$old", 0)
+                setMuted(old, false)
+                setMuted(new, true)
+                if (until > 0) prefs.edit().putLong("mute_until_$new", until).apply()
+            }
+            nicks[old]?.let { setNick(old, ""); setNick(new, it) }
+            if (timer(old) != TTLOption.OFF) { setTimer(new, timer(old)); setTimer(old, TTLOption.OFF) }
             if (isBlocked(old)) { setFlag("blocked", blocked, old, false); setFlag("blocked", blocked, new, true) }
             rooms.filter { isGroup(it.user) }.forEach { memberRenamed(old, new, it.user) }
             people.remove(old) // somebody else may take the name one day
@@ -1224,7 +1250,7 @@ class ChatStore(
                     main.post(::findRenamed)
                 }
                 val msg = OnlineMessage(
-                    id = if (own) env.str("mid") ?: id else id, mine = own, author = name(from), sender = from, keep = group || own || env.optInt("kp") == 1, options = options, kind = if (known) kind else "text",
+                    id = if (own) env.str("mid") ?: id else id, mine = own, author = if (own) my.name.value else people[from]?.name ?: "@$from", sender = from, keep = group || own || env.optInt("kp") == 1, options = options, kind = if (known) kind else "text",
                     text = when (kind) {
                         "photo" -> env.str("x")?.ifBlank { null } ?: "Фото"
                         "voice" -> "Голосовое сообщение"
@@ -1254,7 +1280,7 @@ class ChatStore(
         if (foreground && active == key) return sendRead(key, listOf(msg))
         editRoom(key) { it.copy(unread = it.unread + 1, archived = it.archived && isMuted(key)) }
         val calledMe = group && msg.kind == "text" && Regex("@" + Regex.escape(username) + "(?![a-z0-9_])").containsMatchIn(msg.text.lowercase())
-        if (!isMuted(key) || calledMe) notify(key, if (group) "${msg.author} в «${name(key)}»" else name(key), msg.text)
+        if (!isMuted(key) || calledMe) notify(key, if (group) "${if (msg.mine) msg.author else name(msg.sender)} в «${name(key)}»" else name(key), msg.text)
     }
 
     /** In a group only the author learns that the message was read */
@@ -1336,6 +1362,11 @@ class ChatStore(
     /** An archived chat comes back with the next message, unless it is muted */
     fun archive(user: String, on: Boolean) {
         editRoom(user) { it.copy(archived = on, pinned = it.pinned && !on) }
+        save()
+    }
+
+    fun markUnread(user: String) {
+        editRoom(user) { it.copy(unread = maxOf(1, it.unread)) }
         save()
     }
 

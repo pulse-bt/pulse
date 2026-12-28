@@ -81,7 +81,7 @@ struct ChatsView: View {
         let q = OnlineRelayManager.clean(query)
         return q.isEmpty ? rooms.filter { ($0.archived == true) == archive } : rooms.filter { room in
             room.title.lowercased().contains(q)
-                || mesh.peerUsername(room.id).flatMap { mesh.profiles[$0]?.display_name.lowercased().contains(q) } == true
+                || mesh.peerUsername(room.id).flatMap { mesh.profiles[$0]?.shownName.lowercased().contains(q) } == true
         }
     }
 
@@ -116,11 +116,25 @@ struct ChatsView: View {
                             Label(room.pinned == true ? "Открепить" : "Закрепить", systemImage: "pin")
                         }
                         if let user = mesh.peerUsername(room.id) {
-                            Button { mesh.setMuted(!mesh.isMuted(user), user) } label: {
-                                Label(mesh.isMuted(user) ? "Включить звук" : "Без звука", systemImage: mesh.isMuted(user) ? "bell" : "bell.slash")
+                            if mesh.isMuted(user) {
+                                Button { mesh.setMuted(false, user) } label: { Label("Включить звук", systemImage: "bell") }
+                            } else {
+                                Menu {
+                                    Button("На час") { mesh.setMuted(true, user, hours: 1) }
+                                    Button("На 8 часов") { mesh.setMuted(true, user, hours: 8) }
+                                    Button("На 2 дня") { mesh.setMuted(true, user, hours: 48) }
+                                    Button("Навсегда") { mesh.setMuted(true, user) }
+                                } label: { Label("Без звука", systemImage: "bell.slash") }
                             }
                         }
-                        if (room.unread ?? 0) > 0 { Button { mesh.markRead(room.id) } label: { Label("Прочитано", systemImage: "checkmark.message") } }
+                        if (room.unread ?? 0) > 0 {
+                            Button { mesh.markRead(room.id) } label: { Label("Прочитано", systemImage: "checkmark.message") }
+                        } else if room.id != MeshManager.savedId, mesh.messagesByChat[room.id]?.isEmpty == false {
+                            Button { markUnread(room) } label: { Label("Непрочитанное", systemImage: "message.badge") }
+                        }
+                        if rooms.filter({ ($0.unread ?? 0) > 0 }).count > 1 {
+                            Button { rooms.forEach { mesh.markRead($0.id) } } label: { Label("Прочитать все", systemImage: "checkmark.message") }
+                        }
                         if room.id != MeshManager.savedId {
                             Button { putAway(room) } label: { Label(room.archived == true ? "Вернуть из архива" : "В архив", systemImage: "archivebox") }
                         }
@@ -234,6 +248,12 @@ struct ChatsView: View {
         mesh.saveHistory()
     }
 
+    private func markUnread(_ room: ChatRoom) {
+        guard let i = mesh.rooms.firstIndex(where: { $0.id == room.id }) else { return }
+        mesh.rooms[i].unread = 1
+        mesh.saveHistory()
+    }
+
     private func toggle(_ room: ChatRoom) {
         guard let i = mesh.rooms.firstIndex(where: { $0.id == room.id }) else { return }
         withAnimation { mesh.rooms[i].pinned = !(room.pinned ?? false) }
@@ -246,10 +266,10 @@ struct ChatsView: View {
 
     private func personRow(_ user: RemoteUserProfile) -> some View {
         HStack(spacing: 14) {
-            Avatar(name: user.display_name, tone: PersonTone(username: user.username, custom: user.color), photo: user.avatarImageData, size: 46, isOnline: user.isOnlineNow)
+            Avatar(name: user.shownName, tone: PersonTone(username: user.username, custom: user.color), photo: user.avatarImageData, size: 46, isOnline: user.isOnlineNow)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    Text(user.display_name).font(.system(size: 17, weight: .medium)).foregroundColor(.ink)
+                    Text(user.shownName).font(.system(size: 17, weight: .medium)).foregroundColor(.ink)
                     if let badge = user.shownBadge { BadgeView(badge: badge, size: 16) }
                 }
                 Text("@\(user.username)").font(.subheadline).foregroundColor(.quiet)
@@ -279,11 +299,11 @@ struct ChatRow: View {
         let last = mesh.messagesByChat[room.id]?.last
         HStack(spacing: 14) {
             if room.id == MeshManager.savedId { SavedAvatar() } else {
-                Avatar(name: profile?.display_name ?? room.title, tone: tone, photo: profile?.avatarImageData, isOnline: profile?.isOnlineNow ?? false)
+                Avatar(name: profile?.shownName ?? room.title, tone: tone, photo: profile?.avatarImageData, isOnline: profile?.isOnlineNow ?? false)
             }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
-                    Text(profile?.display_name ?? room.title)
+                    Text(profile?.shownName ?? room.title)
                         .font(.system(size: 17, weight: unread > 0 ? .semibold : .medium)).foregroundColor(.ink).lineLimit(1)
                     if let badge = profile?.shownBadge { BadgeView(badge: badge, size: 17) }
                     if let user = user, mesh.isMuted(user) {

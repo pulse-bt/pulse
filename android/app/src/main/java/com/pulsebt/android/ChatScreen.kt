@@ -159,7 +159,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
     var circling by remember { mutableStateOf(false) }
     var stickers by remember { mutableStateOf(false) }
     val saved = user == ChatStore.SAVED
-    var ttl by remember { mutableStateOf(TTLOption.OFF) }
+    var ttl by remember(user) { mutableStateOf(store.timer(user)) }
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     val hold = remember { CircleHold() }
@@ -453,7 +453,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                 } else Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!voice.recording) {
                         AttachButton(
-                            tone, ttl, { ttl = it },
+                            tone, ttl, { ttl = it; store.setTimer(user, it) },
                             onPhoto = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                             onVideo = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
                             onFile = { filePicker.launch(arrayOf("*/*")) },

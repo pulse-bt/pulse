@@ -14,7 +14,7 @@ extension MeshManager {
         return room.memberIds.filter { $0 != myUsername }
     }
     func isAdmin(_ chatId: String) -> Bool { rooms.first { $0.id == chatId }?.admins?.contains(myUsername) == true }
-    func displayName(_ username: String) -> String { username == myUsername ? myName : profiles[username]?.display_name ?? "@\(username)" }
+    func displayName(_ username: String) -> String { username == myUsername ? myName : profiles[username]?.shownName ?? "@\(username)" }
 
     private var goneKey: String { "pulse_gone_groups_\(myUsername)" }
     var goneGroups: Set<String> {
@@ -204,9 +204,9 @@ private struct PeoplePicker: View {
                     let on = chosen.contains(user), old = found.map { ($0.proto ?? 1) < 3 } ?? false
                     Button { if on { chosen.removeAll { $0 == user } } else { chosen.append(user) } } label: {
                         HStack(spacing: 12) {
-                            Avatar(name: found?.display_name ?? user, tone: mesh.tone(user), photo: found?.avatarImageData, size: 42)
+                            Avatar(name: found?.shownName ?? user, tone: mesh.tone(user), photo: found?.avatarImageData, size: 42)
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(found?.display_name ?? "@\(user)").foregroundColor(.ink)
+                                Text(found?.shownName ?? "@\(user)").foregroundColor(.ink)
                                 Text(old ? "Старая версия Pulse, группы не увидит" : "@\(user)").font(.footnote).foregroundColor(.quiet)
                             }
                             Spacer()

@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.MarkChatUnread
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.NotificationsOff
@@ -196,6 +197,7 @@ private fun ChatRow(store: ChatStore, room: OnlineRoom, onOpen: () -> Unit, onDe
     val last = store.messages[room.user]?.lastOrNull()
     val muted = store.isMuted(room.user)
     var menu by remember { mutableStateOf(false) }
+    var quieting by remember { mutableStateOf(false) }
 
     Box(Modifier.padding(horizontal = 8.dp, vertical = 1.dp)) {
         Row(
@@ -237,10 +239,17 @@ private fun ChatRow(store: ChatStore, room: OnlineRoom, onOpen: () -> Unit, onDe
                 }
             }
         }
+        DropdownMenu(quieting, { quieting = false }) {
+            listOf("На час" to 1, "На 8 часов" to 8, "На 2 дня" to 48, "Навсегда" to 0).forEach { (title, hours) ->
+                DropdownMenuItem({ Text(title) }, { quieting = false; store.setMuted(room.user, true, hours) })
+            }
+        }
         DropdownMenu(menu, { menu = false }) {
             DropdownMenuItem({ Text(if (room.pinned) "Открепить" else "Закрепить") }, { menu = false; store.togglePin(room.user) }, leadingIcon = { Icon(Icons.Outlined.PushPin, null) })
-            if (room.user != ChatStore.SAVED) DropdownMenuItem({ Text(if (muted) "Включить звук" else "Без звука") }, { menu = false; store.setMuted(room.user, !muted) }, leadingIcon = { Icon(Icons.Outlined.NotificationsOff, null) })
+            if (room.user != ChatStore.SAVED) DropdownMenuItem({ Text(if (muted) "Включить звук" else "Без звука") }, { menu = false; if (muted) store.setMuted(room.user, false) else quieting = true }, leadingIcon = { Icon(Icons.Outlined.NotificationsOff, null) })
             if (room.unread > 0) DropdownMenuItem({ Text("Прочитано") }, { menu = false; store.markRead(room.user) }, leadingIcon = { Icon(Icons.Outlined.DoneAll, null) })
+            else if (last != null && room.user != ChatStore.SAVED) DropdownMenuItem({ Text("Непрочитанное") }, { menu = false; store.markUnread(room.user) }, leadingIcon = { Icon(Icons.Outlined.MarkChatUnread, null) })
+            if (store.rooms.count { it.unread > 0 } > 1) DropdownMenuItem({ Text("Прочитать все") }, { menu = false; store.rooms.filter { it.unread > 0 }.forEach { store.markRead(it.user) } }, leadingIcon = { Icon(Icons.Outlined.DoneAll, null) })
             if (room.user != ChatStore.SAVED) DropdownMenuItem({ Text(if (room.archived) "Вернуть из архива" else "В архив") }, { menu = false; store.archive(room.user, !room.archived) }, leadingIcon = { Icon(Icons.Outlined.Archive, null) })
             DropdownMenuItem({ Text("Удалить", color = soft.danger) }, { menu = false; onDelete() }, leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = soft.danger) })
         }

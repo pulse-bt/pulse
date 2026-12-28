@@ -278,6 +278,17 @@ final class ChatTests: XCTestCase {
         XCTAssertFalse(mesh.rooms.contains { $0.id == chat })
         mesh.setMuted(false, "echobot2")
 
+        // My own name for a person is shown here and never goes along with a message. Silence for an hour ends by itself
+        Nick.set("echobot2", "Анюта")
+        mesh.setMuted(true, "echobot2", hours: 1)
+        XCTAssertTrue(mesh.isMuted("echobot2"))
+        mesh.setMuted(false, "echobot2")
+        XCTAssertEqual(mesh.displayName("echobot2"), "Анюта")
+        mesh.sendText("имя", in: next)
+        try await wait("ответ с именем") { mesh.messagesByChat[next]?.contains { !$0.isFromMe && $0.text == "имя" } == true }
+        XCTAssertEqual(mesh.messagesByChat[next]?.last { !$0.isFromMe && $0.text == "имя" }?.senderName, "Аня")
+        Nick.set("echobot2", "")
+
         // Nothing can be written to a blocked person
         mesh.setBlocked(true, "echobot2")
         try await shot(NavigationStack { ChatView(chatId: next) }.environmentObject(mesh).environmentObject(auth), "blocked")
