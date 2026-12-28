@@ -123,18 +123,23 @@ final class AuthManager: ObservableObject {
     // MARK: Devices
 
     /// Runs on every connection. Turns the sign-in of an older version into a device and learns our rights
-    func refreshSession(_ crypto: CryptoHelper) async {
-        guard let old = token else { return }
+    /// True when an old sign-in got a session of its own: the relay has to sign on again with it
+    @discardableResult
+    func refreshSession(_ crypto: CryptoHelper) async -> Bool {
+        guard let old = token else { return false }
+        var upgraded = false
         if Self.session(of: old) == nil {
             let answer = await API.call("POST", "/api/session", ["device": Self.device])
-            guard answer.ok, let fresh = answer.dict["token"] as? String, token == old else { return }
+            guard answer.ok, let fresh = answer.dict["token"] as? String, token == old else { return false }
             KeychainHelper.save(fresh, key: "pulse_jwt")
             crypto.remember(account: email)
+            upgraded = true
         }
         let answer = await API.call("GET", "/api/session")
-        guard answer.ok else { return }
+        guard answer.ok else { return upgraded }
         isAdmin = ["owner", "admin"].contains(answer.dict["role"] as? String ?? "")
         if waitsForLink, answer.dict["linked"] as? Bool == true { takeKey(answer, crypto) }
+        return upgraded
     }
 
     /// The other device sealed the account key for this one

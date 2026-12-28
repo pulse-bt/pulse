@@ -2,7 +2,6 @@ package com.pulsebt.android
 
 import android.util.Base64
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -65,9 +64,6 @@ object FileBox {
     const val LIMIT = 100L shl 20
     const val AUTO_LIMIT = 20L shl 20 // bigger files wait for a tap
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS).writeTimeout(90, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS).build()
-
     private fun count(size: Long) = maxOf(1, ((size + PIECE - 1) / PIECE).toInt())
 
     private fun cipher(mode: Int, info: MediaInfo, nonce: ByteArray, index: Int, total: Int): Cipher =
@@ -78,7 +74,7 @@ object FileBox {
 
     private fun call(method: String, path: String, token: String, body: RequestBody? = null): ByteArray {
         val req = Request.Builder().url("${OnlineRelayManager.HTTP}/api/files/$path").header("Authorization", "Bearer $token").method(method, body).build()
-        client.newCall(req).execute().use { answer ->
+        Net.client.newBuilder().writeTimeout(90, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS).build().newCall(req).execute().use { answer ->
             val data = answer.body?.bytes() ?: ByteArray(0)
             when (answer.code) {
                 200 -> return data

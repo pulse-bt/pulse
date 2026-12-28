@@ -229,17 +229,18 @@ fun CircleContent(store: ChatStore, msg: OnlineMessage, playing: Boolean, onEnd:
         contentAlignment = Alignment.Center
     ) {
         if (picture != null) Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        if (playing && here) RoundFilm(store.mediaFile(msg.id), onEnd) else TransferMark(store.transfers[msg.id], here, msg.lost)
+        if (playing && here) RoundFilm(msg.id, store.mediaFile(msg.id), onEnd) else TransferMark(store.transfers[msg.id], here, msg.lost)
     }
 }
 
 @Composable
-private fun RoundFilm(file: File, onEnd: () -> Unit) {
+private fun RoundFilm(id: String, file: File, onEnd: () -> Unit) {
     val end by rememberUpdatedState(onEnd)
     val player = remember(file) { MediaPlayer() }
-    DisposableEffect(player) { onDispose { player.release() } }
+    DisposableEffect(player) { onDispose { player.release(); Dust.film(id, null) } }
     AndroidView({ context ->
         TextureView(context).apply {
+            Dust.film(id, this)
             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                 override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
                     try {

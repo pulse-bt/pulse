@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteSweep
@@ -68,6 +69,8 @@ fun PersonSheet(store: ChatStore, user: String, onMessage: () -> Unit, onClose: 
     val blocked = store.isBlocked(user)
     var clearing by remember { mutableStateOf(false) }
     LaunchedEffect(user) { store.withPeer(user, refresh = true) }
+    val call = rememberCaller(user)
+    var card by remember { mutableStateOf<Badge?>(null) }
 
     ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = soft.paper) {
         Column(
@@ -78,11 +81,13 @@ fun PersonSheet(store: ChatStore, user: String, onMessage: () -> Unit, onClose: 
                 Avatar(store.name(user), tone, person?.photo, 124.dp)
                 Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(store.name(user), fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-                    if (person?.verified == true) Icon(Icons.Rounded.Verified, "Подтверждён", tint = soft.brand)
+                    if (person?.badges.isNullOrEmpty() && person?.verified == true) Icon(Icons.Rounded.Verified, "Подтверждён", tint = soft.brand)
+                    person?.badges?.forEach { badge -> BadgeView(badge, 26.dp, Modifier.clip(CircleShape).clickable { card = badge }) }
                 }
                 Text(person?.status ?: "", color = soft.quiet)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ActionTile("Позвонить", Icons.Outlined.Call, tone) { onMessage(); call() }
                 ActionTile("Написать", Icons.Outlined.ChatBubbleOutline, tone, onMessage)
                 ActionTile(if (muted) "Со звуком" else "Без звука", if (muted) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff, tone) { store.setMuted(user, !muted) }
             }
@@ -98,11 +103,13 @@ fun PersonSheet(store: ChatStore, user: String, onMessage: () -> Unit, onClose: 
                 if (!store.messages[user].isNullOrEmpty()) CardRow("Очистить переписку", Icons.Outlined.DeleteSweep, soft.danger, { clearing = true })
                 CardRow(if (blocked) "Разблокировать" else "Заблокировать", Icons.Outlined.Block, if (blocked) soft.ink else soft.danger, { store.setBlocked(user, !blocked) })
             }
+            if (store.auth.isAdmin.value && person?.accountId != null) AdminCard(store, person, onClose)
             store.fingerprint(user)?.let {
                 Text("Код шифрования: $it\nСравни его с кодом на телефоне собеседника. Если совпадает, переписку читаете только вы двое.", color = soft.quiet, fontSize = 13.sp, textAlign = TextAlign.Center)
             }
         }
     }
+    card?.let { BadgeCard(it) { card = null } }
     if (clearing) {
         AlertDialog(
             onDismissRequest = { clearing = false }, title = { Text("Очистить переписку?") }, text = { Text("Она исчезнет с этого телефона.") },
@@ -133,12 +140,11 @@ private fun Field(title: String, value: String, onClick: (() -> Unit)? = null) {
 
 /** Me */
 @Composable
-fun MyProfileScreen(store: ChatStore, theme: String, version: String, onTheme: (String) -> Unit, onNearby: () -> Unit) {
+fun MyProfileScreen(store: ChatStore) {
     val soft = LocalSoft.current
     val mesh = store.mesh
     val signedIn = store.auth.isAuthenticated.value
     var editing by remember { mutableStateOf(false) }
-    var leaving by remember { mutableStateOf(false) }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding().padding(horizontal = 18.dp).padding(top = 28.dp, bottom = 120.dp),
@@ -148,58 +154,33 @@ fun MyProfileScreen(store: ChatStore, theme: String, version: String, onTheme: (
             Avatar(mesh.myName.value, store.myTone, store.myPhoto, 112.dp)
             Text(mesh.myName.value, Modifier.padding(top = 10.dp), fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold)
             if (store.username.isNotEmpty()) Text("@${store.username}", color = soft.quiet)
+            if (signedIn && store.badges.isNotEmpty()) MyBadges(store)
             if (mesh.myBio.value.isNotBlank()) Text(mesh.myBio.value, textAlign = TextAlign.Center)
         }
         if (signedIn) CardGroup { CardRow("Изменить профиль и цвет", Icons.Outlined.Palette, onClick = { editing = true }) }
         LaunchedEffect(signedIn) { if (signedIn) store.loadExtraNames() }
         if (signedIn && store.extraNames.isNotEmpty()) ExtraNames(store.extraNames)
-        CardGroup {
-            var menu by remember { mutableStateOf(false) }
-            val themes = listOf("system" to "Системная", "light" to "Светлая", "dark" to "Тёмная")
-            CardRow("Тема", Icons.Outlined.DarkMode, onClick = { menu = true }) {
-                Box {
-                    Text(themes.firstOrNull { it.first == theme }?.second ?: "Системная", color = soft.brand)
-                    DropdownMenu(menu, { menu = false }) {
-                        themes.forEach { (key, title) -> DropdownMenuItem({ Text(title) }, { menu = false; onTheme(key) }) }
-                    }
-                }
-            }
-            CardRow("Звук уведомлений", Icons.Outlined.Notifications, onClick = { mesh.setSound(!mesh.soundEnabled.value) }) {
-                Switch(mesh.soundEnabled.value, { mesh.setSound(it) })
-            }
-            if (signedIn) {
-                val context = LocalContext.current
-                var stay by remember { mutableStateOf(ConnectionService.wanted(context)) }
-                var free by remember { mutableStateOf(ConnectionService.unrestricted(context)) }
-                val change = { on: Boolean ->
-                    stay = on
-                    ConnectionService.setWanted(context, on)
-                }
-                val battery = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { free = ConnectionService.unrestricted(context) }
-                CardRow("Сообщения в фоне", Icons.Outlined.Sync, onClick = { change(!stay) }) { Switch(stay, change) }
-                if (stay && !free) CardRow("Не ограничивать в фоне", Icons.Outlined.BatteryAlert, onClick = {
-                    try { battery.launch(ConnectionService.batteryIntent(context)) } catch (_: Exception) { battery.launch(ConnectionService.batteryList) }
-                })
-            }
-        }
-        CardGroup { CardRow("Рядом, без интернета", Icons.Outlined.Bluetooth, onClick = onNearby) }
-        CardGroup {
-            CardRow(if (signedIn) "Выйти" else "Войти в аккаунт", Icons.AutoMirrored.Outlined.Logout, if (signedIn) soft.danger else soft.ink, {
-                if (signedIn) leaving = true else store.auth.logout()
-            })
-        }
-        Text("Pulse $version", color = soft.quiet, fontSize = 13.sp)
+        if (!signedIn) Text("Войди в аккаунт, чтобы переписываться через интернет", color = soft.quiet, textAlign = TextAlign.Center)
     }
 
     if (editing) EditProfileSheet(store) { editing = false }
-    if (leaving) {
-        AlertDialog(
-            onDismissRequest = { leaving = false }, title = { Text("Выйти из аккаунта?") },
-            text = { Text("Чаты останутся на телефоне и откроются, когда ты войдёшь снова.") },
-            confirmButton = { TextButton(onClick = { leaving = false; store.signOut(); store.auth.logout() }) { Text("Выйти", color = soft.danger) } },
-            dismissButton = { TextButton(onClick = { leaving = false }) { Text("Отмена") } }
-        )
+}
+
+/** A tap chooses the one next to the name */
+@Composable
+private fun MyBadges(store: ChatStore) {
+    var card by remember { mutableStateOf<Badge?>(null) }
+    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        store.badges.forEach { badge ->
+            val on = store.badge == badge
+            Box(
+                Modifier.size(44.dp).clip(CircleShape).background(if (on) badge.color.copy(alpha = 0.16f) else androidx.compose.ui.graphics.Color.Transparent)
+                    .clickable(onClickLabel = "Показывать рядом с именем") { if (on) card = badge else store.chooseBadge(badge) },
+                contentAlignment = Alignment.Center
+            ) { BadgeView(badge, 28.dp) }
+        }
     }
+    card?.let { BadgeCard(it) { card = null } }
 }
 
 /** Only for accounts that own more than one name. A tap copies. */
@@ -297,8 +278,8 @@ private fun EditProfileSheet(store: ChatStore, onClose: () -> Unit) {
 fun AuthScreen(store: ChatStore) {
     val soft = LocalSoft.current
     val auth = store.auth
-    val key = store.mesh.crypto.publicKeyBase64
     var registering by remember { mutableStateOf(false) }
+    var resetting by remember { mutableStateOf(false) }
     var codeStep by remember { mutableStateOf(false) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -307,43 +288,48 @@ fun AuthScreen(store: ChatStore) {
     var name by remember { mutableStateOf("") }
     val mail = email.trim().lowercase()
     val user = OnlineRelayManager.clean(username)
-    val ready = if (codeStep) code.length == 6 else '@' in mail && password.length >= 6 && (!registering || usernameRule.matches(user))
+    val ready = if (codeStep) code.length == 6 && (!resetting || password.length >= 6) else if (resetting) '@' in mail else '@' in mail && password.length >= 6 && (!registering || usernameRule.matches(user))
     val plain = KeyboardOptions(KeyboardCapitalization.None, false, KeyboardType.Ascii)
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).systemBarsPadding().imePadding().padding(horizontal = 24.dp).padding(top = 64.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(if (codeStep) "Код из письма" else if (registering) "Новый аккаунт" else "С возвращением", fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.SemiBold)
+        Text(if (codeStep) "Код из письма" else if (resetting) "Новый пароль" else if (registering) "Новый аккаунт" else "С возвращением", fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.SemiBold)
         Text(
-            if (codeStep) "Отправили 6 цифр на $mail" else if (registering) "Почта нужна только для входа, другие её не видят" else "Войди, чтобы продолжить переписку",
+            if (codeStep) "Отправили 6 цифр на $mail" else if (resetting) "Пришлём код на почту. На остальных устройствах придётся войти заново" else if (registering) "Почта нужна только для входа, другие её не видят" else "Войди, чтобы продолжить переписку",
             Modifier.padding(bottom = 10.dp), color = soft.quiet
         )
         if (codeStep) {
             SoftField(code, { value -> code = value.filter { it.isDigit() }.take(6) }, "000000", keyboard = KeyboardOptions(keyboardType = KeyboardType.Number))
+            if (resetting) SoftField(password, { password = it }, "Новый пароль, от 6 символов", keyboard = KeyboardOptions(KeyboardCapitalization.None, false, KeyboardType.Password), visual = PasswordVisualTransformation())
         } else {
             SoftField(email, { email = it }, "Почта", keyboard = KeyboardOptions(KeyboardCapitalization.None, false, KeyboardType.Email))
-            SoftField(password, { password = it }, "Пароль, от 6 символов", keyboard = KeyboardOptions(KeyboardCapitalization.None, false, KeyboardType.Password), visual = PasswordVisualTransformation())
+            if (!resetting) SoftField(password, { password = it }, "Пароль, от 6 символов", keyboard = KeyboardOptions(KeyboardCapitalization.None, false, KeyboardType.Password), visual = PasswordVisualTransformation())
             if (registering) {
                 SoftField(username, { username = it }, "@username, от 4 символов", keyboard = plain)
                 SoftField(name, { name = it }, "Имя")
             }
         }
         if (auth.statusMessage.value.isNotEmpty()) Text(auth.statusMessage.value, color = soft.danger, fontSize = 14.sp)
-        BigButton(if (auth.isLoading.value) "Подключаемся…" else if (codeStep) "Подтвердить" else if (registering) "Получить код" else "Войти", ready && !auth.isLoading.value) {
+        BigButton(if (auth.isLoading.value) "Подключаемся…" else if (codeStep) "Подтвердить" else if (registering || resetting) "Получить код" else "Войти", ready && !auth.isLoading.value) {
             when {
-                codeStep -> auth.register(mail, password, code, user, name.trim(), key, store::signedIn)
+                codeStep && resetting -> auth.resetPassword(mail, code, password) { auth.login(mail, password, store::signedIn) }
+                resetting -> auth.sendVerificationCode(mail, reset = true) { password = ""; codeStep = true }
+                codeStep -> auth.register(mail, password, code, user, name.trim(), store::signedIn)
                 registering -> auth.sendVerificationCode(mail) { codeStep = true }
-                else -> auth.login(mail, password, key, store::signedIn)
+                else -> auth.login(mail, password, store::signedIn)
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             if (codeStep) {
                 LinkText("Назад") { codeStep = false; code = ""; auth.statusMessage.value = "" }
-                LinkText("Отправить ещё раз") { if (!auth.isLoading.value) auth.sendVerificationCode(mail) {} }
+                LinkText("Отправить ещё раз") { if (!auth.isLoading.value) auth.sendVerificationCode(mail, resetting) {} }
             } else {
-                LinkText(if (registering) "Уже есть аккаунт" else "Создать аккаунт") { registering = !registering; auth.statusMessage.value = "" }
-                LinkText("Без интернета") { auth.continueOffline() }
+                if (resetting) LinkText("Назад") { resetting = false; auth.statusMessage.value = "" }
+                else LinkText(if (registering) "Уже есть аккаунт" else "Создать аккаунт") { registering = !registering; auth.statusMessage.value = "" }
+                if (!resetting && !registering) LinkText("Забыли пароль?") { resetting = true; auth.statusMessage.value = "" }
+                else if (registering) LinkText("Без интернета") { auth.continueOffline() }
             }
         }
     }

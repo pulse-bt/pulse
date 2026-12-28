@@ -28,11 +28,13 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -66,7 +68,13 @@ class PulseApplication : Application() {
         super.onCreate()
         val secure = SecureStore(this)
         val crypto = CryptoHelper(secure)
-        store = ChatStore(this, crypto, AuthManager(this, secure), BleMeshManager(this, crypto))
+        Pref.start(this)
+        Net.start(secure)
+        val auth = AuthManager(this, secure, crypto)
+        Api.token = { auth.token }
+        store = ChatStore(this, crypto, auth, BleMeshManager(this, crypto))
+        Calls.setup(this, store)
+        AppLock.locked = Pref.on(Pref.LOCK)
         voice = Voice(this)
     }
 }
@@ -77,6 +85,7 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
     private var nfcAdapter: NfcAdapter? = null
     private val nfcStatus = mutableStateOf("")
     private val openChat = mutableStateOf<String?>(null)
+    private val answerCall = mutableStateOf(false)
     private val version by lazy { packageManager.getPackageInfo(packageName, 0).versionName ?: "" }
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -99,6 +108,7 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
         ticker.post(checkUpdates)
         if (savedInstanceState == null) {
             openChat.value = intent.getStringExtra("chat")
+            answerCall.value = intent.action == "call:answer"
             val wanted = mutableListOf<String>()
             if (Build.VERSION.SDK_INT >= 33) wanted += Manifest.permission.POST_NOTIFICATIONS
             if (Build.VERSION.SDK_INT >= 31) {
@@ -124,13 +134,25 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
                     LaunchedEffect(signedIn) {
                         if (signedIn) ConnectionService.start(applicationContext) else ConnectionService.stop(applicationContext)
                     }
-                    if (signedIn || store.auth.isOfflineGuest.value) {
+                    val calling = Calls.stage != Calls.Stage.IDLE
+                    LaunchedEffect(calling) { if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(calling); setTurnScreenOn(calling) } }
+                    if (store.auth.isBanned.value) BannedScreen { store.auth.isBanned.value = false }
+                    else if (signedIn && store.auth.waitsForLink.value) LinkScreen(store)
+                    else if (signedIn || store.auth.isOfflineGuest.value) {
                         Root(theme) {
                             theme = it
                             prefs.edit().putString("theme", it).apply()
                         }
                     } else {
                         AuthScreen(store)
+                    }
+                    if (calling && Calls.minimised && Calls.busy) CallBar(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 56.dp))
+                    DustLayer()
+                    store.linkRequest?.let { if (!AppLock.locked) LetInSheet(store, it) }
+                    if (AppLock.locked) LockScreen()
+                    if (calling && !Calls.minimised) {
+                        BackHandler { if (Calls.stage != Calls.Stage.INCOMING) Calls.minimised = true }
+                        CallScreen(store, answerCall.value) { answerCall.value = false }
                     }
                 }
             }
@@ -141,6 +163,7 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
     private fun Root(theme: String, onTheme: (String) -> Unit) {
         var tab by remember { mutableIntStateOf(0) }
         var person by remember { mutableStateOf<String?>(null) }
+        var proxy by remember { mutableStateOf(false) }
         var nearby by remember { mutableStateOf(false) }
         var room by remember { mutableStateOf<ChatRoom?>(null) }
         val chat = openChat.value
@@ -153,7 +176,7 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
         }
 
         when {
-            chat != null -> ChatScreen(store, pulse.voice, chat, onPerson = { person = chat }, onBack = { openChat.value = null })
+            chat != null -> ChatScreen(store, pulse.voice, chat, onPerson = { person = it }, onBack = { openChat.value = null })
             room != null -> {
                 BackHandler { room = null }
                 Box(Modifier.fillMaxSize().systemBarsPadding().imePadding()) { NearbyChat(store.mesh, room!!) { room = null } }
@@ -163,13 +186,16 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
                 NearbyScreen(store.mesh, nfcStatus.value, { room = it }, { nearby = false })
             }
             else -> {
-                BackHandler(tab == 1) { tab = 0 }
+                BackHandler(tab != 0) { tab = 0 }
                 val haze = remember { HazeState() }
                 val soft = LocalSoft.current
                 Box(Modifier.fillMaxSize()) {
                     Box(Modifier.fillMaxSize().haze(haze, HazeStyle(tint = soft.paper.copy(alpha = 0.62f))).background(soft.paper)) {
-                        if (tab == 0) ChatsScreen(store, open, { person = it }, { room = it })
-                        else MyProfileScreen(store, theme, version, onTheme) { nearby = true }
+                        when (tab) {
+                            0 -> ChatsScreen(store, open, { person = it }, { room = it }) { proxy = true; tab = 2 }
+                            1 -> MyProfileScreen(store)
+                            else -> SettingsScreen(store, theme, version, proxy, onTheme, { nearby = true }) { proxy = false }
+                        }
                     }
                     CompositionLocalProvider(LocalHaze provides haze) {
                         Row(
@@ -178,6 +204,7 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
                         ) {
                             TabButton("Чаты", Icons.Outlined.ChatBubbleOutline, tab == 0) { tab = 0 }
                             TabButton("Профиль", Icons.Outlined.Person, tab == 1) { tab = 1 }
+                            TabButton("Настройки", Icons.Outlined.Settings, tab == 2) { proxy = false; tab = 2 }
                         }
                     }
                 }
@@ -192,7 +219,7 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
         val color = if (selected) soft.brand else soft.quiet
         Row(
             Modifier.clip(CircleShape).background(if (selected) soft.brand.copy(alpha = 0.12f) else Color.Transparent)
-                .clickable(onClick = onClick).height(46.dp).padding(horizontal = 18.dp),
+                .clickable(onClick = onClick).height(46.dp).padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(icon, null, Modifier.size(20.dp), tint = color)
@@ -202,6 +229,8 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.action == "call:answer") answerCall.value = true
+        if (intent.action?.startsWith("call") == true) Calls.minimised = false
         intent.getStringExtra("chat")?.let {
             store.open(it)
             openChat.value = it
@@ -211,6 +240,7 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
     override fun onStart() {
         super.onStart()
         store.foreground = true
+        Dust.visible = true
         store.relay.reconnectIfNeeded()
         store.active?.let { store.markRead(it) }
     }
@@ -218,6 +248,8 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
     override fun onStop() {
         super.onStop()
         store.foreground = false
+        Dust.visible = false
+        AppLock.hide()
         store.save(now = true)
     }
 

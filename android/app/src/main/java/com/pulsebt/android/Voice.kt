@@ -21,6 +21,8 @@ class Voice(private val app: Context) {
         private set
     var seconds by mutableIntStateOf(0)
         private set
+    var speed by mutableStateOf(1f)
+        private set
     var playingId by mutableStateOf<String?>(null)
         private set
 
@@ -117,11 +119,17 @@ class Voice(private val app: Context) {
             next.setOnCompletionListener { stopPlaying() }
             next.prepare()
             next.start()
+            if (speed != 1f) next.playbackParams = next.playbackParams.setSpeed(speed)
             player = next
             playingId = id
         } catch (_: Exception) {
             next.release()
         }
+    }
+
+    fun nextSpeed() {
+        speed = if (speed == 1f) 1.5f else if (speed == 1.5f) 2f else 1f
+        try { player?.let { it.playbackParams = it.playbackParams.setSpeed(speed) } } catch (_: Exception) {}
     }
 
     fun stopPlaying() {

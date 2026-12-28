@@ -20,11 +20,16 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -47,6 +52,11 @@ import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CallMissed
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.rounded.Add
@@ -74,6 +84,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -82,6 +93,7 @@ import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -96,8 +108,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import dev.chrisbanes.haze.HazeState
@@ -112,7 +122,7 @@ import kotlin.math.roundToInt
 private val LocalSaved = compositionLocalOf { false }
 
 @Composable
-fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: () -> Unit, onBack: () -> Unit) {
+fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) -> Unit, onBack: () -> Unit) {
     val soft = LocalSoft.current
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -122,6 +132,8 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: () -> Uni
     val focus = remember { FocusRequester() }
     val tone = store.tone(user)
     val person = store.people[user]
+    val group = if (ChatStore.isGroup(user)) store.room(user) else null
+    val call = rememberCaller(user)
 
     var text by remember { mutableStateOf(store.rooms.firstOrNull { it.user == user }?.draft ?: "") }
     var replyTo by remember { mutableStateOf<OnlineMessage?>(null) }
@@ -130,6 +142,10 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: () -> Uni
     var deleting by remember { mutableStateOf<OnlineMessage?>(null) }
     var photo by remember { mutableStateOf<OnlineMessage?>(null) }
     var movie by remember { mutableStateOf<OnlineMessage?>(null) }
+    var fileCard by remember { mutableStateOf<OnlineMessage?>(null) }
+    var polling by remember { mutableStateOf(false) }
+    var gallery by remember { mutableStateOf(false) }
+    var showGroup by remember { mutableStateOf(false) }
     var circling by remember { mutableStateOf(false) }
     var stickers by remember { mutableStateOf(false) }
     val saved = user == ChatStore.SAVED
@@ -166,6 +182,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: () -> Uni
     }
     BackHandler {
         when {
+            photo != null -> photo = null
             movie != null -> movie = null
             stickers -> stickers = false
             searching -> { searching = false; query = "" }
@@ -173,12 +190,12 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: () -> Uni
         }
     }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) scope.launch {
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris ->
+        scope.launch { for (uri in uris) { // one after another, so the order stays
             val jpeg = Pictures.forMessage(context, uri)
             if (jpeg == null) Toast.makeText(context, "Не удалось открыть фото", Toast.LENGTH_SHORT).show()
             else store.sendPhoto(user, jpeg, ttl.seconds)
-        }
+        } }
     }
 
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -230,6 +247,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: () -> Uni
                         top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + if (searching) 118.dp else 64.dp
                     )
                 ) {
+                    if (store.typing.containsKey(user)) item(key = "typing") { Box(Modifier.padding(top = 6.dp)) { TypingDrops(tone) } }
                     itemsIndexed(shown, key = { _, m -> m.id }) { i, msg ->
                         val older = shown.getOrNull(i + 1)
                         val newDay = older == null || !When.sameDay(older.time, msg.time)
@@ -238,6 +256,10 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: () -> Uni
                                 Text(When.day(msg.time), Modifier.align(Alignment.CenterHorizontally).padding(vertical = 14.dp), color = soft.quiet, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             }
                             Spacer(Modifier.height(if (!newDay && older?.mine != msg.mine) 10.dp else 3.dp))
+                            if (msg.kind == "note") {
+                                NoteRow(msg) { store.delete(user, msg, false) }
+                                return@Column
+                            }
                             Bubble(
                                 store, voice, user, msg, tone,
                                 onReply = { replyTo = msg; editing = null; focus.requestFocus() },
@@ -245,10 +267,11 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: () -> Uni
                                 onForward = { forwarding = msg },
                                 onDelete = { deleting = msg },
                                 onPhoto = { photo = msg },
+                                onCall = call, onUser = { if (it != store.username) onPerson(it) }, group = group != null,
                                 onOpen = {
                                     if (!store.isHere(msg)) store.download(user, msg.id)
                                     else if (msg.kind == "video") { voice.stopPlaying(); movie = msg }
-                                    else openFile(context, store, msg)
+                                    else fileCard = msg
                                 },
                                 onQuote = { id ->
                                     val at = shown.indexOfFirst { it.id == id }
@@ -259,7 +282,14 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: () -> Uni
                     }
                 }
                 if (shown.isEmpty()) {
-                    Text(if (searching) "Ничего не нашлось" else if (saved) "Сохраняй сюда заметки, фото и файлы. Они остаются на этом телефоне" else "Напиши первое сообщение", Modifier.align(Alignment.Center).padding(horizontal = 40.dp), color = soft.quiet, textAlign = TextAlign.Center)
+                    if (!searching && !saved && group == null) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Waving()
+                        Text("Здесь пока пусто", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Помаши, чтобы начать", color = soft.quiet)
+                        Box(Modifier.padding(top = 10.dp).height(50.dp).clip(CircleShape).background(tone.fill).clickable { store.sendSticker(user, 0, 0, null) }.padding(horizontal = 28.dp), contentAlignment = Alignment.Center) {
+                            Text("Помахать", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else Text(if (searching) "Ничего не нашлось" else if (saved) "Сохраняй сюда заметки, фото и файлы. Они остаются на этом телефоне" else "Напиши первое сообщение", Modifier.align(Alignment.Center).padding(horizontal = 40.dp), color = soft.quiet, textAlign = TextAlign.Center)
                 }
             }
 
@@ -268,31 +298,59 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: () -> Uni
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlassIcon(Icons.AutoMirrored.Rounded.ArrowBack, "Назад", tone.text(), onBack)
                     Row(
-                        Modifier.weight(1f).height(46.dp).glass(CircleShape, tone.text()).clickable(enabled = !saved, onClickLabel = "Профиль", onClick = onPerson).padding(start = 6.dp, end = 14.dp),
+                        Modifier.weight(1f).height(46.dp).glass(CircleShape, tone.text()).clickable(enabled = !saved, onClickLabel = "Профиль", onClick = { if (group != null) showGroup = true else onPerson(user) }).padding(start = 6.dp, end = 14.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         ChatAvatar(store, user, 34.dp)
                         Column {
                             val typing = store.typing.containsKey(user)
-                            Text(store.name(user), fontSize = 16.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            val status = if (typing) "печатает…" else if (saved) "видишь только ты" else person?.status
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(store.name(user), Modifier.weight(1f, fill = false), fontSize = 16.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                person?.badge?.let { BadgeView(it, 16.dp) }
+                            }
+                            val status = if (typing) "печатает…" else if (saved) "видишь только ты" else if (group != null) (if (group.left) "ты не в группе" else memberCount(group.members.size)) else person?.status
                             if (status != null) Text(status, color = if (typing) tone.text() else soft.quiet, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
+                    if (!saved && group == null) GlassIcon(Icons.Outlined.Call, "Позвонить", tone.text(), call)
                     GlassIcon(if (searching) Icons.Rounded.Close else Icons.Outlined.Search, if (searching) "Закрыть поиск" else "Поиск в чате", tone.text()) {
                         searching = !searching
                         query = ""
+                    }
+                }
+                store.room(user)?.pinnedId?.let { id -> all.firstOrNull { it.id == id } }?.let { msg ->
+                    Row(Modifier.fillMaxWidth().height(44.dp).glass(CircleShape).clickable(onClickLabel = "Показать закреплённое") {
+                        val at = shown.indexOfFirst { it.id == msg.id }
+                        if (at >= 0) scope.launch { list.animateScrollToItem(at) }
+                    }.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(Icons.Outlined.PushPin, null, Modifier.size(17.dp), tint = tone.text())
+                        Text(msg.text, Modifier.weight(1f), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Box(Modifier.size(44.dp).clickable { store.pin(user, null) }, contentAlignment = Alignment.Center) { Icon(Icons.Rounded.Close, "Открепить", Modifier.size(17.dp), tint = soft.quiet) }
                     }
                 }
                 if (searching) GlassField(query, { query = it }, "Искать в чате", Modifier.fillMaxWidth(), 1)
             }
 
             // Composer
-            Column(
+            if (group?.left == true) Text("Ты больше не в этой группе", Modifier.align(Alignment.BottomCenter).onSizeChanged { composerHeight = it.height }.navigationBarsPadding().padding(18.dp), color = soft.quiet)
+            else Column(
                 Modifier.align(Alignment.BottomCenter).onSizeChanged { composerHeight = it.height }
                     .windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                if (group != null) {
+                    // The word after "@" that is being typed now
+                    val word = text.substringAfterLast(' ').substringAfterLast('\n')
+                    val names = if (word.startsWith("@")) group.members.filter { it != store.username && (it.startsWith(word.drop(1).lowercase()) || store.name(it).lowercase().startsWith(word.drop(1).lowercase())) }.take(6) else emptyList()
+                    if (names.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        names.forEach { name ->
+                            Row(Modifier.height(44.dp).glass(CircleShape).clickable { text = text.dropLast(word.length) + "@$name " }.padding(start = 7.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Avatar(store.name(name), store.tone(name), store.people[name]?.photo, 28.dp)
+                                Text(store.name(name), fontSize = 15.sp)
+                            }
+                        }
+                    }
+                }
                 (editing ?: replyTo)?.let { msg ->
                     Row(
                         Modifier.fillMaxWidth().height(50.dp).glass(RoundedCornerShape(20.dp)).padding(start = 16.dp),
@@ -300,7 +358,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: () -> Uni
                     ) {
                         Icon(if (editing != null) Icons.Outlined.Edit else Icons.AutoMirrored.Outlined.Reply, null, Modifier.size(20.dp), tint = tone.text())
                         Column(Modifier.weight(1f)) {
-                            Text(if (editing != null) "Изменение" else if (msg.mine) "Ответ себе" else "Ответ: ${store.name(user)}", color = tone.text(), fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text(if (editing != null) "Изменение" else if (msg.mine) "Ответ себе" else "Ответ: ${if (group != null) msg.author else store.name(user)}", color = tone.text(), fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             Text(msg.text, color = soft.quiet, fontSize = 13.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Box(Modifier.size(48.dp).clickable(onClickLabel = "Отмена") {
@@ -323,7 +381,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: () -> Uni
                             onPhoto = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                             onVideo = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
                             onFile = { filePicker.launch(arrayOf("*/*")) },
-                            onCamera = camera
+                            onCamera = camera, onPoll = if (saved) null else ({ polling = true })
                         )
                         var lastTyping by remember { mutableLongStateOf(0L) }
                         GlassField(
@@ -331,7 +389,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: () -> Uni
                             {
                                 text = it
                                 val now = System.currentTimeMillis()
-                                if (!saved && it.isNotBlank() && now - lastTyping > 3_000) {
+                                if (!saved && group == null && it.isNotBlank() && now - lastTyping > 3_000) {
                                     lastTyping = now
                                     store.relay.sendTyping(user)
                                 }
@@ -378,6 +436,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: () -> Uni
                     }
                 }
             }
+            photo?.let { msg -> key(msg.id) { PhotoViewer(msg.id, store.mediaFile(msg.id)) { photo = null } } }
             movie?.let { MovieViewer(store.mediaFile(it.id)) { movie = null } }
         }
     }
@@ -387,7 +446,15 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: () -> Uni
         store.sendCircle(user, file, ttl.seconds, replyTo)
         replyTo = null
     }
-    photo?.let { PhotoViewer(store.mediaFile(it.id)) { photo = null } }
+    if (polling) PollSheet({ polling = false }) { question, options -> store.sendPoll(user, question, options) }
+    if (showGroup) GroupSheet(store, user, { showGroup = false; gallery = true }) { showGroup = false }
+    if (gallery) GallerySheet(store, user, { msg ->
+        if (msg.kind != "photo" && !store.isHere(msg)) store.download(user, msg.id) else {
+            gallery = false
+            when (msg.kind) { "photo" -> photo = msg; "video" -> movie = msg; else -> fileCard = msg }
+        }
+    }) { gallery = false }
+    fileCard?.let { FileSheet(store, it) { fileCard = null } }
     forwarding?.let { msg ->
         ModalBottomSheet(onDismissRequest = { forwarding = null }, containerColor = soft.paper) {
             Text("Кому переслать", Modifier.padding(horizontal = 20.dp, vertical = 8.dp), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
@@ -408,11 +475,11 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: () -> Uni
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text("Удалить сообщение?") },
-            text = { if (msg.mine && !saved) Text("У собеседника оно тоже исчезнет, если выбрать «У обоих».") },
+            text = { if (msg.mine && !saved && group == null) Text("У собеседника оно тоже исчезнет, если выбрать «У обоих».") },
             confirmButton = {
                 Row {
                     TextButton(onClick = { store.delete(user, msg, false); deleting = null }) { Text("У меня", color = soft.danger) }
-                    if (msg.mine && !saved) TextButton(onClick = { store.delete(user, msg, true); deleting = null }) { Text("У обоих", color = soft.danger) }
+                    if (msg.mine && !saved || store.isAdmin(user)) TextButton(onClick = { store.delete(user, msg, true); deleting = null }) { Text(if (group != null) "У всех" else "У обоих", color = soft.danger) }
                 }
             },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Отмена") } }
@@ -445,7 +512,7 @@ private fun FieldButton(icon: ImageVector, label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun AttachButton(tone: Tone, ttl: TTLOption, onTtl: (TTLOption) -> Unit, onPhoto: () -> Unit, onVideo: () -> Unit, onFile: () -> Unit, onCamera: (video: Boolean) -> Unit) {
+private fun AttachButton(tone: Tone, ttl: TTLOption, onTtl: (TTLOption) -> Unit, onPhoto: () -> Unit, onVideo: () -> Unit, onFile: () -> Unit, onCamera: (video: Boolean) -> Unit, onPoll: (() -> Unit)?) {
     var open by remember { mutableStateOf(false) }
     Box {
         GlassIcon(if (ttl == TTLOption.OFF) Icons.Rounded.Add else Icons.Outlined.Timer, "Прикрепить", tone.text()) { open = true }
@@ -453,6 +520,7 @@ private fun AttachButton(tone: Tone, ttl: TTLOption, onTtl: (TTLOption) -> Unit,
             DropdownMenuItem({ Text("Фото") }, { open = false; onPhoto() }, leadingIcon = { Icon(Icons.Outlined.Photo, null) })
             DropdownMenuItem({ Text("Видео") }, { open = false; onVideo() }, leadingIcon = { Icon(Icons.Outlined.Videocam, null) })
             DropdownMenuItem({ Text("Файл") }, { open = false; onFile() }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.InsertDriveFile, null) })
+            if (onPoll != null) DropdownMenuItem({ Text("Опрос") }, { open = false; onPoll() }, leadingIcon = { Icon(Icons.Outlined.BarChart, null) })
             DropdownMenuItem({ Text("Снять фото") }, { open = false; onCamera(false) }, leadingIcon = { Icon(Icons.Outlined.PhotoCamera, null) })
             DropdownMenuItem({ Text("Снять видео") }, { open = false; onCamera(true) }, leadingIcon = { Icon(Icons.Outlined.PhotoCamera, null) })
             Text("Самоуничтожение", Modifier.padding(horizontal = 12.dp, vertical = 8.dp), color = LocalSoft.current.quiet, fontSize = 13.sp)
@@ -541,7 +609,8 @@ private fun RowScope.Recorder(voice: Voice, tone: Tone, onClip: (VoiceClip) -> U
 @Composable
 private fun Bubble(
     store: ChatStore, voice: Voice, user: String, msg: OnlineMessage, tone: Tone,
-    onReply: () -> Unit, onEdit: () -> Unit, onForward: () -> Unit, onDelete: () -> Unit, onPhoto: () -> Unit, onOpen: () -> Unit, onQuote: (String) -> Unit
+    onReply: () -> Unit, onEdit: () -> Unit, onForward: () -> Unit, onDelete: () -> Unit, onPhoto: () -> Unit, onOpen: () -> Unit, onQuote: (String) -> Unit,
+    onCall: () -> Unit, onUser: (String) -> Unit, group: Boolean
 ) {
     val soft = LocalSoft.current
     val clipboard = LocalClipboardManager.current
@@ -551,12 +620,17 @@ private fun Bubble(
     var watching by remember(msg.id) { mutableStateOf(false) }
     val quiet = if (msg.mine && !bare) Color.White.copy(alpha = 0.85f) else soft.quiet
     var menu by remember { mutableStateOf(false) }
+    var burst by remember { mutableStateOf(false) }
+    val love = {
+        burst = msg.reactions["me"] != "❤️" && !Pref.calm
+        store.react(user, msg, "❤️")
+    }
     var pull by remember { mutableFloatStateOf(0f) }
     val reach = with(LocalDensity.current) { 64.dp.toPx() }
     val reply by rememberUpdatedState(onReply)
 
     Box(
-        Modifier.fillMaxWidth().pointerInput(msg.id) {
+        Modifier.arrives(msg).fillMaxWidth().pointerInput(msg.id) {
             detectHorizontalDragGestures(
                 onDragEnd = { if (pull < -reach * 0.7f) reply(); pull = 0f },
                 onDragCancel = { pull = 0f }
@@ -576,17 +650,19 @@ private fun Bubble(
         ) {
             Box {
                 Column(
-                    Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(if (bare) 4.dp else 20.dp)).background(if (bare) Color.Transparent else if (msg.mine) tone.fill else soft.card)
+                    Modifier.widthIn(max = 300.dp).dusts(msg.id).clip(RoundedCornerShape(if (bare) 4.dp else 20.dp)).background(if (bare) Color.Transparent else if (msg.mine) tone.fill else soft.card)
                         .combinedClickable(onClick = {
                             when (msg.kind) {
                                 "photo" -> onPhoto()
                                 "video", "file" -> onOpen()
+                                "call" -> onCall()
                                 "circle" -> if (store.isHere(msg)) { voice.stopPlaying(); watching = !watching } else store.download(user, msg.id)
                             }
-                        }, onLongClick = { menu = true }, onLongClickLabel = "Действия с сообщением")
+                        }, onLongClick = { menu = true }, onLongClickLabel = "Действия с сообщением", onDoubleClick = love)
                         .padding(horizontal = if (bare) 2.dp else 13.dp, vertical = if (bare) 2.dp else 9.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    if (group && !msg.mine) Text(store.name(msg.sender), color = store.tone(msg.sender).text(), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     msg.forwardedFrom?.let { Text("Переслано: $it", color = quiet, fontSize = 13.sp) }
                     msg.replyText?.let { quote ->
                         Text(
@@ -600,7 +676,7 @@ private fun Bubble(
                         "photo" -> {
                             val picture = rememberPhoto(store.mediaFile(msg.id))
                             val ratio = picture?.let { it.width.toFloat() / it.height } ?: 1f
-                            Box(Modifier.width(250.dp).height((250 / ratio).coerceIn(120f, 320f).dp).clip(RoundedCornerShape(14.dp)).background(soft.ink.copy(alpha = 0.08f))) {
+                            Box(Modifier.onGloballyPositioned { Dust.place("photo-" + msg.id, it) }.width(250.dp).height((250 / ratio).coerceIn(120f, 320f).dp).clip(RoundedCornerShape(14.dp)).background(soft.ink.copy(alpha = 0.08f))) {
                                 if (picture != null) Image(picture, "Фото", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                             }
                             Footer(msg, quiet, Modifier.align(Alignment.End))
@@ -619,9 +695,15 @@ private fun Bubble(
                         }
                         "video" -> VideoContent(store, msg, quiet)
                         "file" -> FileContent(store, msg, tone, main, quiet)
-                        else -> TextWithFooter(msg, main, quiet)
+                        "poll" -> {
+                            PollBody(store, user, msg, main, quiet)
+                            Footer(msg, quiet, Modifier.align(Alignment.End))
+                        }
+                        "call" -> CallContent(msg, tone, main, quiet)
+                        else -> TextWithFooter(msg, main, quiet, onUser)
                     }
                 }
+                if (burst) HeartBurst(Modifier.align(Alignment.BottomEnd).offset(30.dp, 46.dp)) { burst = false }
                 DropdownMenu(menu, { menu = false }) {
                     Row(Modifier.padding(horizontal = 6.dp)) {
                         listOf("❤️", "👍", "😂", "😮", "😢", "🔥").forEach { emoji ->
@@ -633,8 +715,12 @@ private fun Bubble(
                         DropdownMenuItem({ Text("Скопировать") }, { menu = false; clipboard.setText(AnnotatedString(msg.text)) }, leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) })
                         if (msg.mine && msg.status >= Status.SENT) DropdownMenuItem({ Text("Изменить") }, { menu = false; onEdit() }, leadingIcon = { Icon(Icons.Outlined.Edit, null) })
                     }
+                    if (!LocalSaved.current) store.room(user)?.let { room ->
+                        val pinned = room.pinnedId == msg.id
+                        DropdownMenuItem({ Text(if (pinned) "Открепить" else "Закрепить") }, { menu = false; store.pin(user, if (pinned) null else msg) }, leadingIcon = { Icon(Icons.Outlined.PushPin, null) })
+                    }
                     if (store.isHere(msg)) DropdownMenuItem({ Text("Поделиться") }, { menu = false; shareFile(context, store, msg) }, leadingIcon = { Icon(Icons.Outlined.Share, null) })
-                    if (msg.ttl == 0 && (msg.info == null || store.isHere(msg))) DropdownMenuItem({ Text("Переслать") }, { menu = false; onForward() }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Forward, null) })
+                    if (msg.ttl == 0 && msg.kind != "call" && (msg.info == null || store.isHere(msg))) DropdownMenuItem({ Text("Переслать") }, { menu = false; onForward() }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Forward, null) })
                     DropdownMenuItem({ Text("Удалить", color = soft.danger) }, { menu = false; onDelete() }, leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = soft.danger) })
                 }
             }
@@ -674,15 +760,15 @@ private fun Footer(msg: OnlineMessage, color: Color, modifier: Modifier = Modifi
 
 /** Short texts share a line with the time, long ones get it underneath. */
 @Composable
-private fun TextWithFooter(msg: OnlineMessage, main: Color, quiet: Color) {
+private fun TextWithFooter(msg: OnlineMessage, main: Color, quiet: Color, onUser: (String) -> Unit) {
     if (msg.text.length <= 22 && '\n' !in msg.text) {
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(msg.text, Modifier.weight(1f, fill = false), color = main, fontSize = 16.sp, lineHeight = 21.sp)
+            LinkText(msg.text, main, 16.sp, 21.sp, Modifier.weight(1f, fill = false), onUser)
             Footer(msg, quiet)
         }
     } else {
         Column(horizontalAlignment = Alignment.End) {
-            Text(msg.text, color = main, fontSize = 16.sp, lineHeight = 21.sp)
+            LinkText(msg.text, main, 16.sp, 21.sp, onUser = onUser)
             Footer(msg, quiet)
         }
     }
@@ -707,8 +793,68 @@ private fun VoiceContent(store: ChatStore, voice: Voice, msg: OnlineMessage, ton
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(clock(seconds), color = quiet, fontSize = 12.sp, lineHeight = 15.sp)
+                if (playing) Text(if (voice.speed == 1f) "1×" else if (voice.speed == 2f) "2×" else "1,5×", Modifier.clip(CircleShape).background(main.copy(alpha = 0.14f)).clickable(onClickLabel = "Скорость") { voice.nextSpeed() }.padding(horizontal = 9.dp, vertical = 2.dp), color = main, fontSize = 12.sp, lineHeight = 15.sp)
                 Footer(msg, quiet)
             }
+        }
+    }
+}
+
+/** Not a message of anyone: a changed key, something that happened in a group */
+@Composable
+private fun ColumnScope.NoteRow(msg: OnlineMessage, onDelete: () -> Unit) {
+    val soft = LocalSoft.current
+    Text(
+        msg.text, Modifier.align(Alignment.CenterHorizontally).padding(horizontal = 24.dp, vertical = 8.dp).clip(RoundedCornerShape(16.dp)).background(soft.card)
+            .combinedClickable(onClick = {}, onLongClick = onDelete, onLongClickLabel = "Удалить").padding(horizontal = 16.dp, vertical = 8.dp),
+        color = soft.quiet, fontSize = 13.sp, lineHeight = 18.sp, textAlign = TextAlign.Center
+    )
+}
+
+@Composable
+private fun CallContent(msg: OnlineMessage, tone: Tone, main: Color, quiet: Color) {
+    val talked = msg.duration > 0
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.size(44.dp).background(if (msg.mine) Color.White else if (talked) tone.fill else Color(0xFFB3382F), CircleShape), contentAlignment = Alignment.Center) {
+            Icon(if (talked || msg.mine) Icons.Rounded.Call else Icons.Rounded.CallMissed, "Перезвонить", Modifier.size(22.dp), tint = if (msg.mine) tone.fill else Color.White)
+        }
+        Column {
+            Text(msg.text, color = main, fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (talked) Text(clock(msg.duration.roundToInt()), color = quiet, fontSize = 13.sp, lineHeight = 17.sp)
+                Footer(msg, quiet)
+            }
+        }
+    }
+}
+
+/** What to do with a file that is already here */
+@Composable
+private fun FileSheet(store: ChatStore, msg: OnlineMessage, onClose: () -> Unit) {
+    val soft = LocalSoft.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) scope.launch {
+            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    context.contentResolver.openOutputStream(uri)!!.use { out -> store.mediaFile(msg.id).inputStream().use { it.copyTo(out) } }
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            Toast.makeText(context, if (ok) "Сохранено на телефон" else "Не удалось сохранить", Toast.LENGTH_SHORT).show()
+            onClose()
+        }
+    }
+    ModalBottomSheet(onClose, containerColor = soft.paper) {
+        Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(msg.text, fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text(msg.info?.sizeText ?: "", color = soft.quiet)
+            BigButton("Сохранить на телефон") { try { save.launch(msg.info?.safeName ?: "file") } catch (_: Exception) { shareFile(context, store, msg) } }
+            BigButton("Открыть", soft = true) { onClose(); openFile(context, store, msg) }
+            BigButton("Поделиться", soft = true) { onClose(); shareFile(context, store, msg) }
         }
     }
 }
@@ -738,10 +884,16 @@ private fun ColumnScope.VideoContent(store: ChatStore, msg: OnlineMessage, quiet
 
 @Composable
 private fun ColumnScope.FileContent(store: ChatStore, msg: OnlineMessage, tone: Tone, main: Color, quiet: Color) {
-    val waits = !store.isHere(msg) && !msg.lost && msg.id !in store.transfers
+    val here = store.isHere(msg)
+    val waits = !here && !msg.lost && msg.id !in store.transfers
+    val before = remember(msg.id) { here }
+    var arrived by remember(msg.id) { mutableStateOf(false) }
+    LaunchedEffect(here) { if (here && !before && !msg.mine) { arrived = true; delay(1_400); arrived = false } }
     Row(Modifier.widthIn(min = 190.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.size(44.dp).background(if (msg.mine) Color.White else tone.fill, CircleShape), contentAlignment = Alignment.Center) {
             Icon(if (waits) Icons.Rounded.ArrowDownward else Icons.AutoMirrored.Outlined.InsertDriveFile, null, Modifier.size(22.dp), tint = if (msg.mine) tone.fill else Color.White)
+            store.transfers[msg.id]?.let { CircularProgressIndicator({ maxOf(0.04f, it) }, Modifier.fillMaxSize().padding(3.dp), color = if (msg.mine) tone.fill else Color.White, strokeWidth = 2.5.dp, trackColor = Color.Transparent) }
+            if (arrived) DoneMark(Modifier.fillMaxSize())
         }
         Column {
             Text(msg.text, color = main, fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -795,34 +947,65 @@ private fun MovieViewer(file: File, onClose: () -> Unit) {
     }
 }
 
+/** Grows out of the picture in the chat and goes back into it. Closes by pulling down. */
 @Composable
-private fun PhotoViewer(file: File, onClose: () -> Unit) {
+private fun PhotoViewer(id: String, file: File, onClose: () -> Unit) {
     val context = LocalContext.current
     val picture = rememberPhoto(file)
+    val scope = rememberCoroutineScope()
     var zoom by remember { mutableFloatStateOf(1f) }
     var shift by remember { mutableStateOf(Offset.Zero) }
-    Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            if (picture != null) {
-                Image(
-                    picture, "Фото",
-                    Modifier.fillMaxSize()
-                        .pointerInput(Unit) { detectTapGestures(onDoubleTap = { zoom = if (zoom > 1f) 1f else 2.5f; shift = Offset.Zero }) }
-                        .pointerInput(Unit) {
-                            detectTransformGestures { _, pan, by, _ ->
-                                zoom = (zoom * by).coerceIn(1f, 5f)
-                                shift = if (zoom > 1f) shift + pan else Offset.Zero
-                            }
-                        }
-                        .graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = shift.x; translationY = shift.y },
-                    contentScale = ContentScale.Fit
-                )
-            }
-            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                GlassIcon(Icons.Rounded.Close, "Закрыть", onClick = onClose)
-                if (Build.VERSION.SDK_INT >= 29) GlassIcon(Icons.Outlined.Download, "Сохранить в галерею") {
-                    Toast.makeText(context, if (saveMedia(context, file, false)) "Сохранено в галерею" else "Не удалось сохранить", Toast.LENGTH_SHORT).show()
+    val open = remember { Animatable(if (Pref.calm) 1f else 0f) }
+    var space by remember { mutableStateOf(Rect.Zero) }
+    val from = remember { Dust.rect("photo-$id") }
+    LaunchedEffect(Unit) { open.animateTo(1f, tween(260)) }
+    val close: () -> Unit = {
+        scope.launch {
+            if (!Pref.calm) { zoom = 1f; open.animateTo(0f, tween(220)) }
+            onClose()
+        }
+    }
+    BackHandler(onBack = close)
+    val dim = open.value * (1f - (shift.y / 900f).coerceIn(0f, 0.7f) * (if (zoom == 1f) 1 else 0))
+    Box(
+        Modifier.fillMaxSize().onGloballyPositioned { space = Rect(it.localToRoot(Offset.Zero), androidx.compose.ui.geometry.Size(it.size.width.toFloat(), it.size.height.toFloat())) }
+            .background(Color.Black.copy(alpha = dim))
+            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { zoom = if (zoom > 1f) 1f else 2.5f; shift = Offset.Zero }) }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pan = event.calculatePan()
+                        val by = event.calculateZoom()
+                        if (by != 1f) zoom = (zoom * by).coerceIn(1f, 5f)
+                        shift = if (zoom > 1f) shift + pan else Offset(shift.x + pan.x * 0.4f, maxOf(0f, shift.y + pan.y))
+                        if (pan != Offset.Zero || by != 1f) event.changes.forEach { it.consume() }
+                    } while (event.changes.any { it.pressed })
+                    if (zoom == 1f) { if (shift.y > 110.dp.toPx()) close() else shift = Offset.Zero }
                 }
+            }
+    ) {
+        if (picture != null) Image(
+            picture, "Фото",
+            Modifier.fillMaxSize().graphicsLayer {
+                val back = 1 - open.value
+                // The place in the chat, seen from the middle of the screen
+                val fit = minOf(size.width / picture.width, size.height / picture.height) * picture.width
+                val small = if (from != null && fit > 0) from.width / fit else 0.7f
+                val scale = (1 - back) * zoom * (if (zoom == 1f) 1 - (shift.y / 2600f).coerceIn(0f, 0.25f) else 1f) + back * small
+                scaleX = scale
+                scaleY = scale
+                translationX = shift.x * (1 - back) + if (from != null) back * (from.center.x - space.center.x) else 0f
+                translationY = shift.y * (1 - back) + if (from != null) back * (from.center.y - space.center.y) else 0f
+                alpha = if (from == null) open.value else minOf(1f, open.value * 4)
+            },
+            contentScale = ContentScale.Fit
+        )
+        if (open.value > 0.9f) Row(Modifier.fillMaxWidth().statusBarsPadding().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            GlassIcon(Icons.Rounded.Close, "Закрыть", onClick = close)
+            if (Build.VERSION.SDK_INT >= 29) GlassIcon(Icons.Outlined.Download, "Сохранить в галерею") {
+                Toast.makeText(context, if (saveMedia(context, file, false)) "Сохранено в галерею" else "Не удалось сохранить", Toast.LENGTH_SHORT).show()
             }
         }
     }

@@ -45,7 +45,7 @@ struct PulseApp: App {
                     auth.statusMessage = banned ? "" : "Сессия закончилась, войди снова"
                 }
                 mesh.onlineRelay.onLinked = { Task { await auth.refreshSession(mesh.crypto); if !auth.waitsForLink { mesh.linked() } } }
-                mesh.onSignedOn = { Task { await auth.refreshSession(mesh.crypto) } }
+                mesh.onSignedOn = { Task { if await auth.refreshSession(mesh.crypto) { mesh.onlineRelay.reopen() } } }
                 if mesh.onlineRelay.isConnected { mesh.onSignedOn?() }
                 CallCenter.shared.setup(mesh)
                 CallKeeper.shared.refresh()

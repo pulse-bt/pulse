@@ -9,8 +9,9 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import androidx.core.app.NotificationCompat
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 object UpdateChecker {
     val globalTakenUsernames = mutableSetOf("pulse", "pulse_official", "admin", "support", "official")
@@ -21,17 +22,20 @@ object UpdateChecker {
     private const val SUPABASE_ANNOUNCEMENTS_URL = "https://phvqoixzewccnfpovhtz.supabase.co/rest/v1/announcements"
     private const val SUPABASE_ANON_KEY = "sb_publishable_0vhAeE003BLnS9xK84cAaA_-t_Ykg5M"
 
+    /** Through the proxy, when there is one, like everything else */
+    private fun get(url: String): String? {
+        val req = Request.Builder().url(url).header("User-Agent", "Pulse-Android")
+        if (url.startsWith("https://phvqoixzewccnfpovhtz")) req.header("apikey", SUPABASE_ANON_KEY)
+        return Net.client.newCall(req.build()).execute().use { if (it.code == 200) it.body?.string() else null }
+    }
+
     fun checkSilently(context: Context, currentVersion: String, myUsername: String = "", onAnnouncement: ((String, String) -> Unit)? = null) {
         if (!hasInternet(context)) return
 
         Thread {
             try {
-                val conn = URL(API_URL).openConnection() as HttpURLConnection
-                conn.connectTimeout = 6000
-                conn.readTimeout = 6000
-                conn.setRequestProperty("User-Agent", "Pulse-Android")
-                if (conn.responseCode == 200) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val body = get(API_URL)
+                if (body != null) {
                     val json = JSONObject(body)
                     val tag = json.optString("tag_name", "")
                     val htmlUrl = json.optString("html_url", "")
@@ -43,12 +47,8 @@ object UpdateChecker {
 
             if (onAnnouncement != null) {
                 try {
-                    val conn = URL("$SUPABASE_ANNOUNCEMENTS_URL?select=id,text,target_username&order=created_at.asc").openConnection() as HttpURLConnection
-                    conn.connectTimeout = 8000
-                    conn.readTimeout = 8000
-                    conn.setRequestProperty("apikey", SUPABASE_ANON_KEY)
-                    if (conn.responseCode == 200) {
-                        val raw = conn.inputStream.bufferedReader().use { it.readText() }
+                    val raw = get("$SUPABASE_ANNOUNCEMENTS_URL?select=id,text,target_username&order=created_at.asc")
+                    if (raw != null) {
                         val arr = org.json.JSONArray(raw)
                         val prefs = context.getSharedPreferences("pulse_prefs", Context.MODE_PRIVATE)
                         val seen = prefs.getStringSet("seen_announcements", emptySet())?.toMutableSet() ?: mutableSetOf()
@@ -76,12 +76,9 @@ object UpdateChecker {
 
     private fun fetchGlobalUsernamesSync() {
         try {
-            val conn = URL("$SUPABASE_USERNAMES_URL?select=username,verified").openConnection() as HttpURLConnection
-            conn.connectTimeout = 8000
-            conn.readTimeout = 8000
-            conn.setRequestProperty("apikey", SUPABASE_ANON_KEY)
-            if (conn.responseCode == 200) {
-                val arr = org.json.JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+            val raw = get("$SUPABASE_USERNAMES_URL?select=username,verified")
+            if (raw != null) {
+                val arr = org.json.JSONArray(raw)
                 for (i in 0 until arr.length()) {
                     val row = arr.getJSONObject(i)
                     val u = row.optString("username", "").lowercase()
@@ -99,20 +96,13 @@ object UpdateChecker {
         if (clean.length < 4 || clean == "pulse" || !clean.matches(Regex("^[a-z0-9_]+$"))) return
         Thread {
             try {
-                val conn = URL(SUPABASE_USERNAMES_URL).openConnection() as HttpURLConnection
-                conn.requestMethod = "POST"
-                conn.doOutput = true
-                conn.connectTimeout = 8000
-                conn.readTimeout = 8000
-                conn.setRequestProperty("apikey", SUPABASE_ANON_KEY)
-                conn.setRequestProperty("Content-Type", "application/json")
-                conn.setRequestProperty("Prefer", "resolution=ignore-duplicates")
                 val body = JSONObject().apply {
                     put("username", clean)
                     put("device_id", deviceId)
                 }.toString()
-                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                conn.responseCode
+                val req = Request.Builder().url(SUPABASE_USERNAMES_URL).header("apikey", SUPABASE_ANON_KEY).header("Prefer", "resolution=ignore-duplicates")
+                    .post(body.toRequestBody("application/json".toMediaType())).build()
+                Net.client.newCall(req).execute().close()
                 fetchGlobalUsernamesSync()
             } catch (_: Exception) {}
         }.start()

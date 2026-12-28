@@ -35,10 +35,16 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
@@ -213,12 +219,15 @@ fun SoftField(
 }
 
 @Composable
-fun BigButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+fun BigButton(text: String, enabled: Boolean = true, soft: Boolean = false, danger: Boolean = false, onClick: () -> Unit) {
+    val theme = LocalSoft.current
+    val fill = if (soft) theme.card else if (danger) Color(0xFFB3382F) else BrandFill
+    val ink = if (!soft) Color.White else if (danger) theme.danger else theme.brand
     Box(
         Modifier.fillMaxWidth().heightIn(min = 54.dp).clip(RoundedCornerShape(18.dp))
-            .background(BrandFill.copy(alpha = if (enabled) 1f else 0.45f)).clickable(enabled = enabled, onClick = onClick),
+            .background(fill.copy(alpha = if (enabled) 1f else 0.45f)).clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
-    ) { Text(text, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) }
+    ) { Text(text, color = ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) }
 }
 
 @Composable
@@ -227,15 +236,36 @@ fun CardGroup(content: @Composable () -> Unit) {
 }
 
 @Composable
-fun CardRow(title: String, icon: ImageVector, color: Color = LocalSoft.current.ink, onClick: (() -> Unit)? = null, end: @Composable RowScope.() -> Unit = {}) {
+fun CardRow(title: String, icon: ImageVector, color: Color = LocalSoft.current.ink, onClick: (() -> Unit)? = null, note: String? = null, end: @Composable RowScope.() -> Unit = {}) {
     Row(
         Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .heightIn(min = 52.dp).padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Icon(icon, null, Modifier.size(22.dp), tint = color)
-        Text(title, Modifier.weight(1f), color = color, fontSize = 16.sp)
+        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+            Text(title, color = color, fontSize = 16.sp)
+            if (note != null) Text(note, color = LocalSoft.current.quiet, fontSize = 13.sp, lineHeight = 17.sp)
+        }
         end()
+    }
+}
+
+@Composable
+fun SwitchRow(title: String, icon: ImageVector, on: Boolean, note: String? = null, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    CardRow(title, icon, onClick = if (enabled) ({ onChange(!on) }) else null, note = note) { Switch(on, { onChange(it) }, enabled = enabled) }
+}
+
+@Composable
+fun ChoiceRow(title: String, icon: ImageVector, value: String, options: List<Pair<String, String>>, onChange: (String) -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    CardRow(title, icon, onClick = { menu = true }) {
+        Box {
+            Text(options.firstOrNull { it.first == value }?.second ?: "", color = LocalSoft.current.brand)
+            DropdownMenu(menu, { menu = false }) {
+                options.forEach { (key, name) -> DropdownMenuItem({ Text(name) }, { menu = false; onChange(key) }) }
+            }
+        }
     }
 }
 

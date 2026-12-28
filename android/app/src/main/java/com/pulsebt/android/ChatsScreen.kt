@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Verified
@@ -67,11 +69,12 @@ import dev.chrisbanes.haze.haze
 import kotlinx.coroutines.delay
 
 @Composable
-fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -> Unit, onNearbyRoom: (ChatRoom) -> Unit) {
+fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -> Unit, onNearbyRoom: (ChatRoom) -> Unit, onProxy: () -> Unit) {
     val soft = LocalSoft.current
     val haze = remember { HazeState() }
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    var grouping by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<String?>(null) }
     val q = OnlineRelayManager.clean(query)
 
@@ -141,17 +144,22 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
                         }
                     }
                     Spacer(Modifier.weight(1f))
+                    if (store.auth.isAuthenticated.value) GlassIcon(Icons.Outlined.GroupAdd, "Новая группа") { grouping = true }
                     GlassIcon(Icons.Outlined.Search, "Поиск и новый чат") { searching = true }
                 }
             }
+            if (Net.settings.active != null) ProxyCircle(
+                store.relay.link, Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 18.dp, bottom = 84.dp).clip(CircleShape).clickable(onClickLabel = "Настройки прокси", onClick = onProxy)
+            )
         }
     }
 
+    if (grouping) NewGroupSheet(store, { grouping = false }, onOpen)
     deleting?.let { user ->
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text(if (user == ChatStore.SAVED) "Очистить «Избранное»?" else "Удалить чат?") },
-            text = { Text(if (user == ChatStore.SAVED) "Всё из «Избранного» исчезнет, копии нигде нет." else "Переписка с ${store.name(user)} исчезнет с этого телефона.") },
+            text = { Text(if (user == ChatStore.SAVED) "Всё из «Избранного» исчезнет, копии нигде нет." else if (ChatStore.isGroup(user)) "Ты выйдешь из группы, а переписка исчезнет с этого телефона." else "Переписка с ${store.name(user)} исчезнет с этого телефона.") },
             confirmButton = { TextButton(onClick = { store.deleteRoom(user); deleting = null }) { Text("Удалить", color = soft.danger) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Отмена") } }
         )
@@ -187,10 +195,11 @@ private fun ChatRow(store: ChatStore, room: OnlineRoom, onOpen: () -> Unit, onDe
                         store.name(room.user), Modifier.weight(1f, fill = false), fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         fontWeight = if (room.unread > 0) FontWeight.SemiBold else FontWeight.Medium
                     )
+                    person?.badge?.let { BadgeView(it, 16.dp) }
                     if (muted) Icon(Icons.Outlined.NotificationsOff, "Без звука", Modifier.size(14.dp), tint = soft.quiet)
                     Spacer(Modifier.weight(0.01f))
                     if (last != null) {
-                        if (last.mine && room.user != ChatStore.SAVED) StatusMark(last.status, soft.quiet)
+                        if (last.mine && last.kind != "note" && room.user != ChatStore.SAVED) StatusMark(last.status, soft.quiet)
                         Text(When.short(last.time), color = soft.quiet, fontSize = 13.sp)
                     }
                 }
@@ -199,7 +208,7 @@ private fun ChatRow(store: ChatStore, room: OnlineRoom, onOpen: () -> Unit, onDe
                     Text(
                         buildAnnotatedString {
                             if (!typing && room.draft.isNotEmpty()) withStyle(SpanStyle(color = soft.danger)) { append("Черновик: ") }
-                            append(if (typing) "печатает…" else room.draft.ifEmpty { last?.text ?: if (room.user == ChatStore.SAVED) "Видишь только ты" else "Нет сообщений" })
+                            append(if (typing) "печатает…" else room.draft.ifEmpty { last?.let { if (ChatStore.isGroup(room.user) && it.kind != "note") "${if (it.mine) "Ты" else store.name(it.sender)}: ${it.text}" else it.text } ?: if (room.user == ChatStore.SAVED) "Видишь только ты" else "Нет сообщений" })
                         },
                         Modifier.weight(1f), color = if (typing) tone.text() else soft.quiet, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
@@ -244,7 +253,7 @@ private fun PersonRow(person: RemoteUser, onClick: () -> Unit) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(person.name, fontSize = 17.sp, fontWeight = FontWeight.Medium)
-                if (person.verified) Icon(Icons.Rounded.Verified, "Подтверждён", Modifier.size(16.dp), tint = soft.brand)
+                if (person.badge != null) BadgeView(person.badge, 16.dp) else if (person.verified) Icon(Icons.Rounded.Verified, "Подтверждён", Modifier.size(16.dp), tint = soft.brand)
             }
             Text("@${person.username}", color = soft.quiet, fontSize = 14.sp)
         }

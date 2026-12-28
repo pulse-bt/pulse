@@ -67,7 +67,7 @@ class ChatTest {
         listOf("CAMERA", "RECORD_AUDIO", "POST_NOTIFICATIONS", "BLUETOOTH_SCAN", "BLUETOOTH_ADVERTISE", "BLUETOOTH_CONNECT").forEach {
             screen.executeShellCommand("pm grant ${app.packageName} android.permission.$it")
         }
-        main { store.auth.register("android@x.test", "secret1", "", "androiduser", "Марк", store.mesh.crypto.publicKeyBase64, store::signedIn) }
+        main { store.auth.register("android@x.test", "secret1", "", "androiduser", "Марк", store::signedIn) }
         wait("подключение") { store.relay.isConnected }
         main { store.open(bot) }
 
@@ -96,6 +96,22 @@ class ChatTest {
         main { store.download(bot, back("file")!!.id) }
         wait("большой файл скачан") { store.isHere(back("file")!!) }
         assertArrayEquals(big.readBytes(), store.mediaFile(main { back("file")!!.id }).readBytes())
+
+        // Polls, votes, pins and links
+        main { store.sendPoll(bot, "Куда идём?", listOf("В кино", "В парк")) }
+        wait("опрос назад") { back("poll")?.options?.size == 2 }
+        main {
+            val poll = back("poll")!!
+            store.vote(bot, poll, 1)
+            assertEquals(mapOf("me" to 1), store.messages[bot]!!.first { it.id == poll.id }.votes)
+            store.pin(bot, poll)
+            assertEquals(poll.id, store.room(bot)!!.pinnedId)
+        }
+        assertEquals(1, Links.urls("Смотри https://example.com и @echobot").size)
+
+        val trip = main { store.createGroup("Тест", listOf(bot)) }
+        main { store.sendText(trip, "Привет всем", 0, null) }
+        wait("ответ в группе") { store.messages[trip].orEmpty().any { !it.mine && it.sender == bot && it.text == "Привет всем" } }
 
         // Notes stay on the phone
         main { store.sendText(ChatStore.SAVED, "Код от домофона: спросить", 0, null); store.forward(video, ChatStore.SAVED) }
@@ -126,5 +142,25 @@ class ChatTest {
         tap("Назад")
         Thread.sleep(1_500)
         shot("list")
+        show(trip)
+        Thread.sleep(2_500)
+        shot("trip")
+        tap("Назад")
+        Thread.sleep(1_000)
+        fun tab(name: String) { screen.wait(Until.findObject(By.text(name)), 10_000)!!.click(); Thread.sleep(1_500) }
+        tab("Профиль")
+        shot("profile")
+        tab("Настройки")
+        shot("settings")
+
+        // A deleted message crumbles and takes its file along
+        show(bot)
+        Thread.sleep(2_500)
+        val gone = main { store.messages[bot]!!.last() }
+        main { store.delete(bot, gone, false) }
+        Thread.sleep(350)
+        shot("dust")
+        wait("удаление", 5) { store.messages[bot]!!.none { it.id == gone.id } }
+        assertTrue(main { !store.mediaFile(gone.id).exists() })
     }
 }

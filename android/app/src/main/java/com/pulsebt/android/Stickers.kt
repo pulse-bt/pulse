@@ -2,6 +2,7 @@ package com.pulsebt.android
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -41,20 +42,27 @@ class Sticker(val name: String, val color: Color, val lines: List<Pair<String, C
 }
 
 @Composable
-fun StickerView(index: Int, modifier: Modifier) {
+fun StickerView(index: Int, modifier: Modifier, alive: Boolean = true) {
     val sticker = Sticker.all.getOrNull(index) ?: return
     val body = remember { PathParser().parsePathString(Sticker.SHAPE).toPath() }
     val parts = remember(index) {
         sticker.lines.map { (line, fill) -> PathParser().parsePathString(line).toPath() to fill } +
             sticker.ovals.map { (rect, fill) -> Path().apply { addOval(rect) } to fill }
     }
+    val time by rememberClock(moving = alive)
+    val moves = alive && !Pref.calm
     Canvas(modifier.semantics { contentDescription = "Стикер «${sticker.name}»" }) {
         scale(size.minDimension / 100f, Offset.Zero) {
-            drawPath(body, sticker.color)
-            drawPath(body, Color.White, style = Stroke(5f))
-            parts.forEach { (path, fill) ->
-                if (fill != null) drawPath(path, fill)
-                drawPath(path, Ink, style = Stroke(3.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            val motion = StickerMotion(index, time, moves)
+            motion.whole(this) {
+                drawPath(body, sticker.color)
+                drawPath(body, Color.White, style = Stroke(5f))
+                parts.forEachIndexed { number, (path, fill) ->
+                    motion.part(this, number) { alpha ->
+                        if (fill != null) drawPath(path, fill, alpha)
+                        drawPath(path, Ink, alpha, Stroke(3.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    }
+                }
             }
         }
     }

@@ -8,7 +8,6 @@ import androidx.compose.runtime.setValue
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -23,6 +22,8 @@ import java.util.concurrent.TimeUnit
 /** A string that is really there: not missing, not null, not empty. */
 fun JSONObject.str(key: String): String? = if (isNull(key)) null else optString(key).ifEmpty { null }
 
+fun JSONObject.texts(key: String): List<String> = optJSONArray(key)?.let { a -> List(a.length()) { a.optString(it) } } ?: emptyList()
+
 class RemoteUser(val json: JSONObject) {
     val username: String = json.optString("username")
     val name: String = json.str("display_name") ?: "@$username"
@@ -34,7 +35,12 @@ class RemoteUser(val json: JSONObject) {
     val publicKey: String? = json.str("public_key")
     val color: String? = json.str("color")
     val proto: Int = json.optInt("proto", 1)
-    val extraNames: List<String> = json.optJSONArray("extra_usernames")?.let { a -> List(a.length()) { a.optString(it) } } ?: emptyList()
+    val extraNames: List<String> = json.texts("extra_usernames")
+    /** Next to the name */
+    val badge: Badge? = Badge.of(json.str("badge"))
+    val badges: List<Badge> = json.texts("badges").mapNotNull(Badge::of)
+    /** Only an admin gets it from the server */
+    val accountId: String? = json.str("account_id")
 
     val status: String
         get() {
@@ -44,6 +50,11 @@ class RemoteUser(val json: JSONObject) {
             return "был(а) " + (if (When.isToday(lastSeen)) "сегодня" else When.short(lastSeen)) + " в " + When.time(lastSeen)
         }
 }
+
+/** Another device with the right password that asks to be let in */
+class LinkRequest(val id: String, val name: String, val key: String)
+
+enum class Link { IDLE, CONNECTING, READY, FAILED }
 
 enum class SendResult { STORED, REJECTED, OFFLINE }
 
@@ -59,14 +70,10 @@ class OnlineRelayManager(private val token: () -> String?) {
     }
 
     private val main = Handler(Looper.getMainLooper())
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
-        .build()
 
     var isConnected by mutableStateOf(false)
+        private set
+    var link by mutableStateOf(Link.IDLE)
         private set
     var searchResults by mutableStateOf<List<RemoteUser>>(emptyList())
         private set
@@ -77,7 +84,12 @@ class OnlineRelayManager(private val token: () -> String?) {
     /** The recipient did not appear for a week and the server gave up */
     var onUndelivered: (String) -> Unit = {}
     var onTyping: (String) -> Unit = {}
-    var onSessionEnded: () -> Unit = {}
+    var onSessionEnded: (banned: Boolean) -> Unit = {}
+    var onLinkRequest: (LinkRequest) -> Unit = {}
+    /** Another device let this one in, or it is still waiting for that */
+    var onLinked: () -> Unit = {}
+    var onCall: (from: String, call: String, payload: String) -> Unit = { _, _, _ -> }
+    var onCallState: (call: String, reached: Boolean) -> Unit = { _, _ -> }
 
     private var wanted = false
     private var socket: WebSocket? = null
@@ -88,6 +100,7 @@ class OnlineRelayManager(private val token: () -> String?) {
     fun connect() {
         wanted = true
         delay = 2_000L
+        if (link != Link.READY) link = Link.CONNECTING
         open()
     }
 
@@ -98,6 +111,7 @@ class OnlineRelayManager(private val token: () -> String?) {
     fun disconnect() {
         wanted = false
         close()
+        link = Link.IDLE
         searchResults = emptyList()
     }
 
@@ -112,9 +126,9 @@ class OnlineRelayManager(private val token: () -> String?) {
     private fun open() {
         close()
         val jwt = token() ?: return
-        socket = client.newWebSocket(Request.Builder().url(WS).build(), object : WebSocketListener() {
+        socket = Net.client.newBuilder().pingInterval(20, TimeUnit.SECONDS).build().newWebSocket(Request.Builder().url(WS).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send(JSONObject().put("type", "auth").put("token", jwt).put("ack", 1).put("fail", 1).toString())
+                webSocket.send(JSONObject().put("type", "auth").put("token", jwt).put("ack", 1).put("fail", 1).put("proto", 3).toString())
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -133,6 +147,7 @@ class OnlineRelayManager(private val token: () -> String?) {
         main.post {
             if (which !== socket) return@post
             close()
+            link = Link.FAILED
             if (wanted) {
                 main.postDelayed(reopen, delay)
                 delay = minOf(delay * 2, 30_000L)
@@ -144,13 +159,14 @@ class OnlineRelayManager(private val token: () -> String?) {
         when (json.optString("type")) {
             "auth_ok" -> {
                 isConnected = true
+                link = Link.READY
                 delay = 2_000L
-                onConnected()
+                if (json.has("linked") && !json.optBoolean("linked")) onLinked() else onConnected()
             }
             "auth_error" -> {
                 wanted = false
                 close()
-                onSessionEnded()
+                onSessionEnded(json.optBoolean("banned"))
             }
             "msg" -> {
                 val id = json.str("id") ?: return
@@ -161,6 +177,10 @@ class OnlineRelayManager(private val token: () -> String?) {
                 val id = json.str("id") ?: return
                 if (json.optBoolean("delivered")) onDelivered(id) else if (json.optBoolean("failed")) onUndelivered(id)
             }
+            "link" -> onLinkRequest(LinkRequest(json.str("id") ?: return, json.optString("name"), json.str("key") ?: return))
+            "linked" -> onLinked()
+            "call" -> onCall(json.str("from") ?: return, json.str("call") ?: return, json.str("payload") ?: return)
+            "call_state" -> onCallState(json.str("call") ?: return, json.optBoolean("reached"))
             "typing" -> json.str("from")?.let(onTyping)
         }
     }
@@ -168,6 +188,10 @@ class OnlineRelayManager(private val token: () -> String?) {
     fun acknowledge(id: String) {
         // If this gets lost the server simply sends the message again
         if (isConnected) socket?.send(JSONObject().put("type", "ack").put("ids", JSONArray().put(id)).toString())
+    }
+
+    fun sendCall(to: String, call: String, payload: String) {
+        if (isConnected) socket?.send(JSONObject().put("type", "call").put("to", to).put("call", call).put("payload", payload).toString())
     }
 
     fun sendTyping(to: String) {
@@ -197,7 +221,7 @@ class OnlineRelayManager(private val token: () -> String?) {
             searchResults = emptyList()
             return
         }
-        val req = Request.Builder().url("$HTTP/api/users/search?q=" + URLEncoder.encode(q, "UTF-8")).build()
+        val req = Request.Builder().url("$HTTP/api/users/search?q=" + URLEncoder.encode(q, "UTF-8")).signed().build()
         search = call(req) { code, text ->
             if (code == 200) searchResults = try {
                 JSONArray(text).let { a -> List(a.length()) { RemoteUser(a.getJSONObject(it)) } }
@@ -209,15 +233,18 @@ class OnlineRelayManager(private val token: () -> String?) {
 
     /** `reached` is false when the server could not be asked at all. */
     fun fetchUser(name: String, done: (user: RemoteUser?, reached: Boolean) -> Unit) {
-        val req = Request.Builder().url("$HTTP/api/user/" + URLEncoder.encode(clean(name), "UTF-8")).build()
+        val req = Request.Builder().url("$HTTP/api/user/" + URLEncoder.encode(clean(name), "UTF-8")).signed().build()
         call(req) { code, text ->
             val user = if (code == 200) try { RemoteUser(JSONObject(text)) } catch (_: Exception) { null } else null
             done(user, code == 200 || code == 404)
         }
     }
 
+    /** An admin sees more in a profile */
+    private fun Request.Builder.signed() = apply { token()?.let { header("Authorization", "Bearer $it") } }
+
     private fun call(req: Request, done: (code: Int, text: String) -> Unit): Call {
-        val call = client.newCall(req)
+        val call = Net.client.newCall(req)
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 if (!call.isCanceled()) main.post { done(0, "") }
