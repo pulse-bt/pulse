@@ -1,3 +1,15 @@
 pulsebt-chat.duckdns.org {
-	reverse_proxy pulse-server:8080
+	# Only the front page is the site, everything else belongs to the messenger
+	@site path / /index.html
+	handle @site {
+		root * /data/site
+		rewrite * /index.html
+		encode gzip
+		header Cache-Control no-cache
+		header X-Content-Type-Options nosniff
+		file_server
+	}
+	handle {
+		reverse_proxy pulse-server:8080
+	}
 }
