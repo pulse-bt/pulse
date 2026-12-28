@@ -129,6 +129,12 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(mesh.isAdmin(room))
         try await shot(GroupView(key: key).environmentObject(mesh).environmentObject(auth), "group")
 
+        // A face stands by the last message of a row from one person
+        for (i, line) in ["Кто идёт в субботу?", "Я беру палатку"].enumerated() {
+            mesh.appendMessage(ChatMessage(id: UUID().uuidString, chatId: room, senderId: "someone", senderName: "Someone", text: line, imageData: nil, timestamp: Date().addingTimeInterval(Double(i)), isFromMe: false, status: .read, ttlSeconds: 0, expiresAt: nil))
+        }
+        try await shot(NavigationStack { ChatView(chatId: room) }.environmentObject(mesh).environmentObject(auth), "group-faces")
+
         // Calls with a real connection: to the bot and from the bot
         let calls = CallCenter.shared
         calls.setup(mesh)

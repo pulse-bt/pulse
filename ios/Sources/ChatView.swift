@@ -64,8 +64,11 @@ struct ChatView: View {
                             Text(When.day(msg.timestamp)).font(.footnote.weight(.medium)).foregroundColor(.quiet).padding(.vertical, 14)
                         }
                         if msg.kind == "note" { NoteRow(msg: msg).padding(.vertical, 8).id(msg.id) } else {
+                        let next = i + 1 < list.count ? list[i + 1] : nil
+                        HStack(alignment: .bottom, spacing: 8) {
+                        if group != nil, !msg.isFromMe { face(msg, last: !together(msg, next)) }
                         Bubble(
-                            msg: msg, tone: tone, isGroup: user.isEmpty && !saved || group != nil,
+                            msg: msg, tone: tone, isGroup: (user.isEmpty && !saved || group != nil) && !together(previous, msg),
                             onReply: { replyTo = msg; editing = nil; focused = true },
                             onEdit: { editing = msg; replyTo = nil; text = msg.text; focused = true },
                             onForward: { forwarding = msg },
@@ -74,6 +77,7 @@ struct ChatView: View {
                             onOpen: { open(msg) },
                             onQuote: { id in withAnimation { proxy.scrollTo(id, anchor: .center) } }
                         )
+                        }
                         .modifier(Arrive(msg: msg))
                         .transition(.asymmetric(insertion: .identity, removal: .identity))
                         .padding(.top, !newDay && previous?.isFromMe != msg.isFromMe ? 10 : 3)
@@ -138,6 +142,7 @@ struct ChatView: View {
             mesh.markRead(chatId)
             text = mesh.rooms.first { $0.id == chatId }?.draft ?? ""
             if !user.isEmpty { mesh.withPeer(user, refresh: true) { _ in } }
+            if group != nil { for member in mesh.groupPeers(user) { mesh.withPeer(member) { _ in } } } // names and faces in a group
         }
         .onDisappear {
             if mesh.activeChatId == chatId { mesh.activeChatId = nil }
@@ -291,6 +296,25 @@ struct ChatView: View {
     }
 
     private var canSend: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// Two messages of one person in a row, on one day
+    private func together(_ a: ChatMessage?, _ b: ChatMessage?) -> Bool {
+        guard let a = a, let b = b, a.kind != "note", b.kind != "note" else { return false }
+        return a.isFromMe == b.isFromMe && a.senderId == b.senderId && Calendar.current.isDate(a.timestamp, inSameDayAs: b.timestamp)
+    }
+
+    /// In a group the face stands by the last message of a row from one person
+    @ViewBuilder private func face(_ msg: ChatMessage, last: Bool) -> some View {
+        if last {
+            let person = mesh.profiles[msg.senderId]
+            Button { focused = false; mentioned = msg.senderId } label: {
+                Avatar(name: person?.display_name ?? msg.senderName, tone: mesh.tone(msg.senderId), photo: person?.avatarImageData, size: 34)
+            }
+            .buttonStyle(.plain).accessibilityLabel("Профиль: \(person?.display_name ?? msg.senderName)")
+        } else {
+            Color.clear.frame(width: 34, height: 1)
+        }
+    }
 
     private var blockedBar: some View {
         VStack(spacing: 10) {

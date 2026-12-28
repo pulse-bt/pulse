@@ -167,6 +167,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
         store.active = user
         store.markRead(user)
         store.withPeer(user, refresh = true)
+        store.peers(user).forEach { store.withPeer(it) } // names and faces in a group
         onDispose {
             if (store.active == user) store.active = null
             voice.cancel()
@@ -271,24 +272,36 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                                 NoteRow(msg) { store.delete(user, msg, false) }
                                 return@Column
                             }
-                            Bubble(
-                                store, voice, user, msg, tone,
-                                onReply = { replyTo = msg; editing = null; focus.requestFocus() },
-                                onEdit = { editing = msg; replyTo = null; text = msg.text; focus.requestFocus() },
-                                onForward = { forwarding = msg },
-                                onDelete = { deleting = msg },
-                                onPhoto = { photo = msg },
-                                onCall = call, onUser = { if (it != store.username) onPerson(it) }, group = group != null,
-                                onOpen = {
-                                    if (!store.isHere(msg)) store.download(user, msg.id)
-                                    else if (msg.kind == "video") { voice.stopPlaying(); movie = msg }
-                                    else fileCard = msg
-                                },
-                                onQuote = { id ->
-                                    val at = shown.indexOfFirst { it.id == id }
-                                    if (at >= 0) scope.launch { list.animateScrollToItem(at) }
+                            // In a group the face stands by the last message of a row from one person
+                            val newer = shown.getOrNull(i - 1)
+                            val last = !sameAuthor(newer, msg) || !When.sameDay(newer!!.time, msg.time)
+                            Row(verticalAlignment = Alignment.Bottom) {
+                                if (group != null && !msg.mine) Box(Modifier.padding(end = 8.dp).width(34.dp)) {
+                                    if (last) Box(Modifier.clip(CircleShape).clickable(onClickLabel = "Профиль") { onPerson(msg.sender) }.semantics { contentDescription = store.name(msg.sender) }) {
+                                        ChatAvatar(store, msg.sender, 34.dp)
+                                    }
                                 }
-                            )
+                                Box(Modifier.weight(1f)) {
+                                    Bubble(
+                                        store, voice, user, msg, tone,
+                                        onReply = { replyTo = msg; editing = null; focus.requestFocus() },
+                                        onEdit = { editing = msg; replyTo = null; text = msg.text; focus.requestFocus() },
+                                        onForward = { forwarding = msg },
+                                        onDelete = { deleting = msg },
+                                        onPhoto = { photo = msg },
+                                        onCall = call, onUser = { if (it != store.username) onPerson(it) }, group = group != null && !(sameAuthor(older, msg) && !newDay),
+                                        onOpen = {
+                                            if (!store.isHere(msg)) store.download(user, msg.id)
+                                            else if (msg.kind == "video") { voice.stopPlaying(); movie = msg }
+                                            else fileCard = msg
+                                        },
+                                        onQuote = { id ->
+                                            val at = shown.indexOfFirst { it.id == id }
+                                            if (at >= 0) scope.launch { list.animateScrollToItem(at) }
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -673,6 +686,8 @@ private fun RowScope.Recorder(voice: Voice, tone: Tone, onClip: (VoiceClip) -> U
         )
     }
 }
+
+private fun sameAuthor(a: OnlineMessage?, b: OnlineMessage) = a != null && a.kind != "note" && a.mine == b.mine && a.sender == b.sender
 
 @Composable
 private fun Bubble(
