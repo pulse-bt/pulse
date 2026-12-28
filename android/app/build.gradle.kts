@@ -11,7 +11,7 @@ android {
         applicationId = "com.pulsebt.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 71
+        versionCode = 72
         versionName = "7.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -30,6 +30,7 @@ android {
         release {
             signingConfig = signingConfigs.findByName("pulse")
             isMinifyEnabled = false
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") } // phones; the emulator tests the debug build
         }
     }
 
