@@ -166,7 +166,7 @@ extension MeshManager {
     /// Notes to self. They never leave the phone. "~" cannot be part of a username.
     static let savedId = "~saved"
 
-    /// Chats with replies, reactions and the rest, unlike the Bluetooth ones
+    /// Not a chat over Bluetooth left from an older version
     func isRich(_ chatId: String) -> Bool { chatId == Self.savedId || peerUsername(chatId) != nil }
 
     func ensureSaved() {

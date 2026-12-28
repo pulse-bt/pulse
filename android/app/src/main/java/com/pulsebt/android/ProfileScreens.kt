@@ -17,7 +17,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AlternateEmail
-import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -142,7 +141,7 @@ private fun Field(title: String, value: String, onClick: (() -> Unit)? = null) {
 @Composable
 fun MyProfileScreen(store: ChatStore) {
     val soft = LocalSoft.current
-    val mesh = store.mesh
+    val my = store.my
     val signedIn = store.auth.isAuthenticated.value
     var editing by remember { mutableStateOf(false) }
 
@@ -151,11 +150,11 @@ fun MyProfileScreen(store: ChatStore) {
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Avatar(mesh.myName.value, store.myTone, store.myPhoto, 112.dp)
-            Text(mesh.myName.value, Modifier.padding(top = 10.dp), fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold)
+            Avatar(my.name.value, store.myTone, store.myPhoto, 112.dp)
+            Text(my.name.value, Modifier.padding(top = 10.dp), fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold)
             if (store.username.isNotEmpty()) Text("@${store.username}", color = soft.quiet)
             if (signedIn && store.badges.isNotEmpty()) MyBadges(store)
-            if (mesh.myBio.value.isNotBlank()) Text(mesh.myBio.value, textAlign = TextAlign.Center)
+            if (my.bio.value.isNotBlank()) Text(my.bio.value, textAlign = TextAlign.Center)
         }
         if (signedIn) CardGroup { CardRow("Изменить профиль и цвет", Icons.Outlined.Palette, onClick = { editing = true }) }
         LaunchedEffect(signedIn) { if (signedIn) store.loadExtraNames() }
@@ -225,9 +224,9 @@ private fun EditProfileSheet(store: ChatStore, onClose: () -> Unit) {
     val soft = LocalSoft.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var name by remember { mutableStateOf(store.mesh.myName.value) }
+    var name by remember { mutableStateOf(store.my.name.value) }
     var username by remember { mutableStateOf(store.username) }
-    var bio by remember { mutableStateOf(store.mesh.myBio.value) }
+    var bio by remember { mutableStateOf(store.my.bio.value) }
     var color by remember { mutableStateOf(store.myColor) }
     var photo by remember { mutableStateOf(store.myPhoto) }
     var saving by remember { mutableStateOf(false) }
@@ -329,7 +328,6 @@ fun AuthScreen(store: ChatStore) {
                 if (resetting) LinkText("Назад") { resetting = false; auth.statusMessage.value = "" }
                 else LinkText(if (registering) "Уже есть аккаунт" else "Создать аккаунт") { registering = !registering; auth.statusMessage.value = "" }
                 if (!resetting && !registering) LinkText("Забыли пароль?") { resetting = true; auth.statusMessage.value = "" }
-                else if (registering) LinkText("Без интернета") { auth.continueOffline() }
             }
         }
     }

@@ -29,7 +29,6 @@ class AuthManager(context: Context, private val secure: SecureStore, private val
     private var email = secure.get("email")?.let { String(it) } ?: ""
 
     val isAuthenticated = mutableStateOf(!token.isNullOrEmpty())
-    val isOfflineGuest = mutableStateOf(false)
     val statusMessage = mutableStateOf("")
     val isLoading = mutableStateOf(false)
     /** Shows the ban window instead of the sign-in form */
@@ -50,10 +49,6 @@ class AuthManager(context: Context, private val secure: SecureStore, private val
         prefs.edit().putBoolean("waits_link", on).apply()
     }
 
-    fun continueOffline() {
-        isOfflineGuest.value = true
-    }
-
     /** Erases the session on this phone. The key stays, so the next sign-in here needs no other device. */
     fun logout(reason: String = "") {
         token = null
@@ -63,7 +58,6 @@ class AuthManager(context: Context, private val secure: SecureStore, private val
         waitsForLink.value = false
         isAdmin.value = false
         isAuthenticated.value = false
-        isOfflineGuest.value = false
         statusMessage.value = reason
     }
 

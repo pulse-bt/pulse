@@ -71,7 +71,7 @@ struct ChatsView: View {
     @FocusState private var searchFocused: Bool
 
     private var rooms: [ChatRoom] {
-        mesh.rooms.filter { $0.id != "mesh-global" }.sorted {
+        mesh.rooms.filter { mesh.isRich($0.id) }.sorted {
             let a = $0.pinned == true, b = $1.pinned == true
             return a == b ? $0.lastMessageDate > $1.lastMessageDate : a
         }

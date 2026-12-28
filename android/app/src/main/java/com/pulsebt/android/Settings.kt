@@ -113,13 +113,13 @@ object AppLock {
 private enum class Page { MAIN, PROXY, DEVICES, BLOCKED, BANS }
 
 @Composable
-fun SettingsScreen(store: ChatStore, theme: String, version: String, openProxy: Boolean, onTheme: (String) -> Unit, onNearby: () -> Unit, onProxyClosed: () -> Unit) {
+fun SettingsScreen(store: ChatStore, theme: String, version: String, openProxy: Boolean, onTheme: (String) -> Unit, onProxyClosed: () -> Unit) {
     var page by remember { mutableStateOf(if (openProxy) Page.PROXY else Page.MAIN) }
     LaunchedEffect(openProxy) { if (openProxy) page = Page.PROXY }
     val back = { page = Page.MAIN; onProxyClosed() }
     if (page != Page.MAIN) BackHandler(onBack = back)
     when (page) {
-        Page.MAIN -> Main(store, theme, version, onTheme, onNearby) { page = it }
+        Page.MAIN -> Main(store, theme, version, onTheme) { page = it }
         Page.PROXY -> SubPage("Прокси", back) { ProxyPage(store) }
         Page.DEVICES -> SubPage("Устройства", back) { DevicesPage(store) }
         Page.BLOCKED -> SubPage("Заблокированные", back) { BlockedPage(store) }
@@ -151,7 +151,7 @@ private fun Section(title: String) =
 private fun Hint(text: String, color: Color = LocalSoft.current.quiet) = Text(text, Modifier.padding(horizontal = 18.dp), color = color, fontSize = 13.sp, lineHeight = 18.sp)
 
 @Composable
-private fun Main(store: ChatStore, theme: String, version: String, onTheme: (String) -> Unit, onNearby: () -> Unit, onPage: (Page) -> Unit) {
+private fun Main(store: ChatStore, theme: String, version: String, onTheme: (String) -> Unit, onPage: (Page) -> Unit) {
     val soft = LocalSoft.current
     val context = LocalContext.current
     val auth = store.auth
@@ -196,7 +196,7 @@ private fun Main(store: ChatStore, theme: String, version: String, onTheme: (Str
             SwitchRow("Меньше движения", Icons.Outlined.Air, Pref.on(Pref.CALM), "Анимации почти выключатся") { Pref.set(Pref.CALM, it) }
         }
         Section("Уведомления")
-        CardGroup { SwitchRow("Звук", Icons.Outlined.Notifications, store.mesh.soundEnabled.value) { store.mesh.setSound(it) } }
+        CardGroup { SwitchRow("Звук", Icons.Outlined.Notifications, store.my.sound.value) { store.my.changeSound(it) } }
         Section("Безопасность")
         CardGroup {
             SwitchRow("Вход по отпечатку", Icons.Outlined.Fingerprint, Pref.on(Pref.LOCK), if (AppLock.possible(context)) "Или по коду телефона" else "Сначала поставь на телефон код или отпечаток", AppLock.possible(context) && Build.VERSION.SDK_INT >= 28) { on ->
@@ -211,13 +211,12 @@ private fun Main(store: ChatStore, theme: String, version: String, onTheme: (Str
             Section("Админ")
             CardGroup { CardRow("Заблокированные аккаунты", Icons.Outlined.PersonOff, onClick = { onPage(Page.BANS) }) { Arrow() } }
         }
-        Section("Чаты")
-        CardGroup {
-            if (signedIn) {
+        if (signedIn) {
+            Section("Чаты")
+            CardGroup {
                 CardRow("Сохранить копию чатов", Icons.Outlined.CloudUpload, onClick = { copyNote = "Сохраняем…"; store.history { data -> auth.uploadBackup(data) { copyNote = it } } }, note = "Без фото и файлов")
                 CardRow("Восстановить чаты", Icons.Outlined.CloudDownload, onClick = { restoring = true })
             }
-            CardRow("Рядом, без интернета", Icons.Outlined.Bluetooth, onClick = onNearby) { Arrow() }
         }
         if (copyNote.isNotEmpty()) Hint(copyNote)
         Spacer(Modifier.height(8.dp))

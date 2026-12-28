@@ -90,7 +90,7 @@ class ChatStore(
     private val app: Context,
     val crypto: CryptoHelper,
     val auth: AuthManager,
-    val mesh: BleMeshManager
+    val my: MyProfile
 ) {
     companion object {
         /** Notes to self. They never leave the phone. "~" cannot be part of a username. */
@@ -157,7 +157,7 @@ class ChatStore(
     private val loadedAt = mutableMapOf<String, Long>()
     private val waiters = mutableMapOf<String, MutableList<(Boolean, Boolean) -> Unit>>()
 
-    val username: String get() = OnlineRelayManager.clean(mesh.myUsername.value)
+    val username: String get() = OnlineRelayManager.clean(my.username.value)
 
     init {
         prefs.getStringSet("muted", null)?.forEach { muted[it] = true }
@@ -206,7 +206,7 @@ class ChatStore(
     // Accounts
 
     fun signedIn(user: SignedIn) {
-        mesh.updateProfile(user.name, user.avatar, user.username, user.bio)
+        my.update(user.name, user.avatar, user.username, user.bio)
         load()
         relay.connect()
         relay.fetchUser(user.username) { profile, _ ->
@@ -218,7 +218,7 @@ class ChatStore(
     fun signOut() {
         relay.disconnect()
         save(now = true)
-        mesh.updateProfile(mesh.myName.value, mesh.myAvatar.value, "", "")
+        my.update(my.name.value, my.avatar.value, "", "")
         saveLook("", null)
         saveExtraNames(emptyList())
         reset()
@@ -256,12 +256,12 @@ class ChatStore(
     }
 
     fun saveProfile(name: String, newUsername: String, bio: String, color: String, photo: String?, done: (String?) -> Unit) {
-        auth.syncProfile(newUsername, name, bio, mesh.myAvatar.value, photo, color) { error ->
+        auth.syncProfile(newUsername, name, bio, my.avatar.value, photo, color) { error ->
             if (error == null) {
                 val old = file()
                 val oldName = username
                 save(now = true)
-                mesh.updateProfile(name, mesh.myAvatar.value, newUsername, bio)
+                my.update(name, my.avatar.value, newUsername, bio)
                 saveLook(color, photo)
                 val new = file()
                 if (new != old) {
@@ -418,7 +418,7 @@ class ChatStore(
     fun name(user: String): String = when {
         user == SAVED -> "Избранное"
         isGroup(user) -> room(user)?.title ?: "Группа"
-        user == username -> mesh.myName.value
+        user == username -> my.name.value
         else -> people[user]?.name ?: "@$user"
     }
     val blockedNames: List<String> get() = blocked.keys.sorted()
@@ -498,7 +498,7 @@ class ChatStore(
 
     fun forward(msg: OnlineMessage, to: String) {
         val copy = msg.copy(
-            sender = "", keep = false, votes = emptyMap(), id = UUID.randomUUID().toString(), mine = true, author = mesh.myName.value, time = System.currentTimeMillis(),
+            sender = "", keep = false, votes = emptyMap(), id = UUID.randomUUID().toString(), mine = true, author = my.name.value, time = System.currentTimeMillis(),
             status = Status.SENDING, ttl = 0, replyId = null, replyText = null, edited = false, reactions = emptyMap(),
             forwardedFrom = msg.forwardedFrom ?: msg.author
         )
@@ -684,7 +684,7 @@ class ChatStore(
     }
 
     private fun outgoing(kind: String, text: String, ttl: Int, replyTo: OnlineMessage?) = OnlineMessage(
-        id = UUID.randomUUID().toString(), mine = true, author = mesh.myName.value, kind = kind, text = text,
+        id = UUID.randomUUID().toString(), mine = true, author = my.name.value, kind = kind, text = text,
         time = System.currentTimeMillis(), status = Status.SENDING, ttl = ttl,
         replyId = replyTo?.id, replyText = replyTo?.text?.take(120)
     )
@@ -1147,7 +1147,7 @@ class ChatStore(
     private fun notify(user: String, title: String, text: String) {
         val intent = Intent(app, MainActivity::class.java).putExtra("chat", user).setAction("chat:$user")
         val tap = PendingIntent.getActivity(app, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val note = NotificationCompat.Builder(app, if (mesh.soundEnabled.value) "pulse_messages" else "pulse_silent")
+        val note = NotificationCompat.Builder(app, if (my.sound.value) "pulse_messages" else "pulse_silent")
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setColor(tone(user).argb)
             .setContentTitle(title)

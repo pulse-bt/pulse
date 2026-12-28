@@ -20,7 +20,7 @@ struct PulseApp: App {
                     BannedView()
                 } else if auth.isAuthenticated && auth.waitsForLink {
                     LinkView()
-                } else if auth.isAuthenticated || auth.isOfflineGuest {
+                } else if auth.isAuthenticated {
                     RootView().safeAreaInset(edge: .top, spacing: 0) { CallBar() }
                 } else {
                     AuthView()

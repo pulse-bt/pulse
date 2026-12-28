@@ -14,26 +14,35 @@
 <body>
   <div class="container">
     <h1>Privacy Policy — Pulse Messenger</h1>
-    <p><strong>Effective Date:</strong> December 15, 2026</p>
+    <p><strong>Effective Date:</strong> December 28, 2026</p>
 
-    <h2>1. Offline-First & Encryption</h2>
-    <p>Pulse is an offline peer-to-peer messenger that communicates directly between nearby devices using Bluetooth Low Energy (BLE), Apple MultipeerConnectivity, and NFC. Direct messages are encrypted using ECDH (P-256) and AES-256-GCM. Messages and media are never uploaded to any cloud server.</p>
+    <h2>1. Encryption</h2>
+    <p>Messages, media and call setup between people are encrypted on your device (ECDH P-256 and AES-256-GCM), and only the devices of the people in the chat can open them. Our server passes them on in encrypted form.</p>
 
-    <h2>2. Data Stored Locally</h2>
-    <p>Your profile (display name, bio, avatar), chat history, and stories are stored strictly on your device. You can clear individual chats or all chat history at any time in Settings.</p>
-
-    <h2>3. Optional Online Features (Usernames & Official Announcements)</h2>
-    <p>When an internet connection is available, Pulse may connect to our Supabase database solely to check username uniqueness, register your chosen @username (linked to a random anonymous app ID), and receive official service announcements from Pulse. We do not collect phone numbers, emails, contacts, or precise GPS location.</p>
-
-    <h2>4. Device Permissions</h2>
+    <h2>2. What Our Server Keeps</h2>
     <ul>
-      <li><strong>Bluetooth / Local Network:</strong> Required to discover nearby Pulse devices and exchange messages offline.</li>
-      <li><strong>NFC:</strong> Used optionally to add nearby contacts by tapping devices.</li>
-      <li><strong>Photos & Microphone:</strong> Used only when you explicitly choose to send a photo, avatar, or voice message.</li>
-      <li><strong>Notifications:</strong> Used to alert you of incoming messages and official updates.</li>
+      <li><strong>Account:</strong> your email, username, a hash of your password, public key, and the profile you fill in (name, bio, photo, color).</li>
+      <li><strong>Technical data:</strong> your signed-in devices, when you were last online, and who an encrypted message is addressed to and from.</li>
+      <li><strong>Undelivered messages and files:</strong> kept encrypted until they are delivered, and removed after a limited time if they are not.</li>
+      <li><strong>Chat backup:</strong> only if you make one, and only in encrypted form.</li>
+    </ul>
+    <p>We do not ask for your phone number, contacts or location.</p>
+
+    <h2>3. What Stays on Your Device</h2>
+    <p>Your chat history and Saved notes are stored on your device. You can delete chats at any time, and you can delete your account in Settings.</p>
+
+    <h2>4. Calls and Other Services</h2>
+    <p>Calls connect the two devices directly when possible, so the other person's device can see your network address. The app also asks GitHub whether there is a new version, and the Android app reads service announcements and the list of taken usernames from our Supabase database.</p>
+
+    <h2>5. Device Permissions</h2>
+    <ul>
+      <li><strong>Camera and Microphone:</strong> photos, videos, voice messages and calls.</li>
+      <li><strong>Photos:</strong> to send and save the pictures and videos you choose.</li>
+      <li><strong>Local Network:</strong> to connect a call directly when both people are on the same Wi-Fi.</li>
+      <li><strong>Notifications:</strong> new messages, calls and updates.</li>
     </ul>
 
-    <h2>5. Contact & Support</h2>
+    <h2>6. Contact & Support</h2>
     <p>If you have questions about this Privacy Policy, please contact us via <a href="https://github.com/pulse-bt/pulse/issues">GitHub Issues</a>.</p>
   </div>
 </body>

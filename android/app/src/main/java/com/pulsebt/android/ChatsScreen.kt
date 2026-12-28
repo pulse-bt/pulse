@@ -69,7 +69,7 @@ import dev.chrisbanes.haze.haze
 import kotlinx.coroutines.delay
 
 @Composable
-fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -> Unit, onNearbyRoom: (ChatRoom) -> Unit, onProxy: () -> Unit) {
+fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -> Unit, onProxy: () -> Unit) {
     val soft = LocalSoft.current
     val haze = remember { HazeState() }
     var searching by remember { mutableStateOf(false) }
@@ -86,7 +86,6 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
 
     val rooms = store.rooms.filter { q.isEmpty() || it.user.contains(q) || store.name(it.user).lowercase().contains(q) }
         .sortedWith(compareByDescending<OnlineRoom> { it.pinned }.thenByDescending { it.updated })
-    val nearby = store.mesh.rooms.filter { it.id != "global" && (q.isEmpty() || it.title.lowercase().contains(q)) }
 
     CompositionLocalProvider(LocalHaze provides haze) {
         Box(Modifier.fillMaxSize()) {
@@ -97,15 +96,11 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
                 items(rooms, key = { it.user }) { room ->
                     ChatRow(store, room, onOpen = { onOpen(room.user) }, onDelete = { deleting = room.user })
                 }
-                if (nearby.isNotEmpty()) {
-                    item(key = "nearby") { SectionTitle("Без интернета") }
-                    items(nearby, key = { "ble:" + it.id }) { room -> NearbyRow(room) { onNearbyRoom(room) } }
-                }
                 if (q.isNotEmpty()) {
                     val people = store.relay.searchResults.filter { it.username != store.username }
                     item(key = "people") { SectionTitle(if (people.isEmpty()) "Никого не нашли" else "Люди") }
                     items(people, key = { "person:" + it.username }) { person -> PersonRow(person) { onPerson(person.username) } }
-                } else if (rooms.none { it.user != ChatStore.SAVED } && nearby.isEmpty()) {
+                } else if (rooms.none { it.user != ChatStore.SAVED }) {
                     item(key = "empty") {
                         Column(Modifier.fillMaxWidth().padding(top = 90.dp, start = 40.dp, end = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("Здесь появятся чаты", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
@@ -224,20 +219,6 @@ private fun ChatRow(store: ChatStore, room: OnlineRoom, onOpen: () -> Unit, onDe
             DropdownMenuItem({ Text(if (room.pinned) "Открепить" else "Закрепить") }, { menu = false; store.togglePin(room.user) }, leadingIcon = { Icon(Icons.Outlined.PushPin, null) })
             if (room.user != ChatStore.SAVED) DropdownMenuItem({ Text(if (muted) "Включить звук" else "Без звука") }, { menu = false; store.setMuted(room.user, !muted) }, leadingIcon = { Icon(Icons.Outlined.NotificationsOff, null) })
             DropdownMenuItem({ Text("Удалить", color = soft.danger) }, { menu = false; onDelete() }, leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = soft.danger) })
-        }
-    }
-}
-
-@Composable
-private fun NearbyRow(room: ChatRoom, onClick: () -> Unit) {
-    Row(
-        Modifier.padding(horizontal = 8.dp).fillMaxWidth().clip(RoundedCornerShape(22.dp)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Avatar(room.title, Tone.of(room.id), null)
-        Column(Modifier.weight(1f)) {
-            Text(room.title, fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(room.lastMessageText, color = LocalSoft.current.quiet, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

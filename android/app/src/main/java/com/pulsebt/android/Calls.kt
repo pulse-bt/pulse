@@ -20,6 +20,7 @@ import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.RingtoneManager
 import android.os.BatteryManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -67,6 +68,7 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 import org.webrtc.*
+import org.webrtc.audio.JavaAudioDeviceModule
 import java.util.UUID
 import kotlin.math.PI
 import kotlin.math.abs
@@ -115,8 +117,10 @@ object Calls {
     val egl: EglBase by lazy { EglBase.create() }
     private val factory: PeerConnectionFactory by lazy {
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(app).createInitializationOptions())
-        PeerConnectionFactory.builder().setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
+        val sound = JavaAudioDeviceModule.builder(app).setUseLowLatency(true).createAudioDeviceModule()
+        PeerConnectionFactory.builder().setAudioDeviceModule(sound).setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext)).createPeerConnectionFactory()
+            .also { sound.release() } // the factory keeps its own hold on it
     }
 
     private var call = ""
@@ -139,6 +143,7 @@ object Calls {
     private var tone: AudioTrack? = null
     private var focus: AudioFocusRequest? = null
     private var near: PowerManager.WakeLock? = null
+    private var wifi: WifiManager.WifiLock? = null
 
     val busy get() = stage != Stage.IDLE && stage != Stage.ENDED
 
@@ -207,6 +212,9 @@ object Calls {
         this.outgoing = outgoing
         minimised = false
         this.stage = stage
+        @Suppress("DEPRECATION") // the Wi-Fi must not doze between the packets
+        val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        wifi = app.getSystemService(WifiManager::class.java)?.createWifiLock(mode, "pulse:call")?.apply { setReferenceCounted(false); acquire() }
     }
 
     private fun expire(seconds: Int, run: () -> Unit) {
@@ -331,6 +339,9 @@ object Calls {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                 iceTransportsType = if (relayOnly) PeerConnection.IceTransportsType.RELAY else PeerConnection.IceTransportsType.ALL
                 continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+                // After a weak moment catch up instead of staying seconds behind
+                audioJitterBufferMaxPackets = 50
+                audioJitterBufferFastAccelerate = true
             }
             val watcher = Watcher()
             val fresh = factory.createPeerConnection(config, watcher) ?: return@call finish("Не удалось соединиться")
@@ -592,6 +603,8 @@ object Calls {
         weak = false
         near?.let { if (it.isHeld) it.release() }
         near = null
+        wifi?.let { if (it.isHeld) it.release() }
+        wifi = null
         giveSound()
         CallService.stop(app)
     }

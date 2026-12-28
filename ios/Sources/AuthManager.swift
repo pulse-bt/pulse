@@ -12,7 +12,6 @@ struct SignedIn {
 @MainActor
 final class AuthManager: ObservableObject {
     @Published var isAuthenticated = false
-    @Published var isOfflineGuest = false
     @Published var email = ""
     @Published var statusMessage = ""
     @Published var isLoading = false
@@ -38,7 +37,6 @@ final class AuthManager: ObservableObject {
         for key in ["pulse_jwt", "pulse_email", "pulse_backup_secret"] { KeychainHelper.delete(key: key) }
         setWaiting(false)
         isAuthenticated = false
-        isOfflineGuest = false
         isAdmin = false
         email = ""
     }

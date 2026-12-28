@@ -4,9 +4,6 @@ import android.Manifest
 import android.app.Application
 import android.content.Context
 import android.content.Intent
-import android.nfc.NfcAdapter
-import android.nfc.Tag
-import android.nfc.tech.Ndef
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -72,31 +69,27 @@ class PulseApplication : Application() {
         Net.start(secure)
         val auth = AuthManager(this, secure, crypto)
         Api.token = { auth.token }
-        store = ChatStore(this, crypto, auth, BleMeshManager(this, crypto))
+        store = ChatStore(this, crypto, auth, MyProfile(this))
         Calls.setup(this, store)
         AppLock.locked = Pref.on(Pref.LOCK)
         voice = Voice(this)
     }
 }
 
-class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
+class MainActivity : ComponentActivity() {
     private val pulse get() = application as PulseApplication
     private val store get() = pulse.store
-    private var nfcAdapter: NfcAdapter? = null
-    private val nfcStatus = mutableStateOf("")
     private val openChat = mutableStateOf<String?>(null)
     private val answerCall = mutableStateOf(false)
     private val version by lazy { packageManager.getPackageInfo(packageName, 0).versionName ?: "" }
 
-    private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        store.mesh.startBle()
-    }
+    private val permissions = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     private val ticker = Handler(Looper.getMainLooper())
     private val checkUpdates = object : Runnable {
         override fun run() {
             UpdateChecker.checkSilently(applicationContext, version, store.username) { id, text ->
-                store.mesh.deliverOfficialAnnouncement(id, text)
+                store.my.announce(id, text)
             }
             ticker.postDelayed(this, 30 * 60_000L) // GitHub allows only 60 requests an hour
         }
@@ -104,19 +97,11 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        nfcAdapter = NfcAdapter.getDefaultAdapter(this)
         ticker.post(checkUpdates)
         if (savedInstanceState == null) {
             openChat.value = intent.getStringExtra("chat")
             answerCall.value = intent.action == "call:answer"
-            val wanted = mutableListOf<String>()
-            if (Build.VERSION.SDK_INT >= 33) wanted += Manifest.permission.POST_NOTIFICATIONS
-            if (Build.VERSION.SDK_INT >= 31) {
-                wanted += listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT)
-            } else {
-                wanted += Manifest.permission.ACCESS_FINE_LOCATION
-            }
-            permissions.launch(wanted.toTypedArray())
+            if (Build.VERSION.SDK_INT >= 33) permissions.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
         val prefs = getSharedPreferences("pulse_prefs", Context.MODE_PRIVATE)
@@ -138,7 +123,7 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
                     LaunchedEffect(calling) { if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(calling); setTurnScreenOn(calling) } }
                     if (store.auth.isBanned.value) BannedScreen { store.auth.isBanned.value = false }
                     else if (signedIn && store.auth.waitsForLink.value) LinkScreen(store)
-                    else if (signedIn || store.auth.isOfflineGuest.value) {
+                    else if (signedIn) {
                         Root(theme) {
                             theme = it
                             prefs.edit().putString("theme", it).apply()
@@ -164,27 +149,15 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
         var tab by remember { mutableIntStateOf(0) }
         var person by remember { mutableStateOf<String?>(null) }
         var proxy by remember { mutableStateOf(false) }
-        var nearby by remember { mutableStateOf(false) }
-        var room by remember { mutableStateOf<ChatRoom?>(null) }
         val chat = openChat.value
         val open = { user: String ->
             store.open(user)
             person = null
-            nearby = false
-            room = null
             openChat.value = user
         }
 
         when {
             chat != null -> ChatScreen(store, pulse.voice, chat, onPerson = { person = it }, onBack = { openChat.value = null })
-            room != null -> {
-                BackHandler { room = null }
-                Box(Modifier.fillMaxSize().systemBarsPadding().imePadding()) { NearbyChat(store.mesh, room!!) { room = null } }
-            }
-            nearby -> {
-                BackHandler { nearby = false }
-                NearbyScreen(store.mesh, nfcStatus.value, { room = it }, { nearby = false })
-            }
             else -> {
                 BackHandler(tab != 0) { tab = 0 }
                 val haze = remember { HazeState() }
@@ -192,9 +165,9 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
                 Box(Modifier.fillMaxSize()) {
                     Box(Modifier.fillMaxSize().haze(haze, HazeStyle(tint = soft.paper.copy(alpha = 0.62f))).background(soft.paper)) {
                         when (tab) {
-                            0 -> ChatsScreen(store, open, { person = it }, { room = it }) { proxy = true; tab = 2 }
+                            0 -> ChatsScreen(store, open, { person = it }) { proxy = true; tab = 2 }
                             1 -> MyProfileScreen(store)
-                            else -> SettingsScreen(store, theme, version, proxy, onTheme, { nearby = true }) { proxy = false }
+                            else -> SettingsScreen(store, theme, version, proxy, onTheme) { proxy = false }
                         }
                     }
                     CompositionLocalProvider(LocalHaze provides haze) {
@@ -256,39 +229,5 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
     override fun onDestroy() {
         ticker.removeCallbacks(checkUpdates)
         super.onDestroy()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        nfcAdapter?.enableReaderMode(this, this, NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_NFC_B, null)
-    }
-
-    override fun onPause() {
-        super.onPause()
-        nfcAdapter?.disableReaderMode(this)
-    }
-
-    override fun onTagDiscovered(tag: Tag?) {
-        val ndef = Ndef.get(tag) ?: return
-        try {
-            ndef.connect()
-            val msg = ndef.ndefMessage ?: return
-            for (record in msg.records) {
-                val uri = record.toUri() ?: continue
-                if (uri.scheme == "pulsebt") {
-                    val id = uri.getQueryParameter("id") ?: continue
-                    val name = uri.getQueryParameter("name") ?: "NFC Собеседник"
-                    val avatar = uri.getQueryParameter("avatar") ?: "⚡️"
-                    runOnUiThread {
-                        store.mesh.addNfcPeer(id, name, avatar)
-                        nfcStatus.value = "Добавлен по NFC: $name"
-                    }
-                    break
-                }
-            }
-        } catch (_: Exception) {
-        } finally {
-            try { ndef.close() } catch (_: Exception) {}
-        }
     }
 }

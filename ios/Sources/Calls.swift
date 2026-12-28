@@ -383,6 +383,9 @@ final class CallCenter: NSObject, ObservableObject {
             config.sdpSemantics = .unifiedPlan
             config.iceTransportPolicy = relayOnly ? .relay : .all
             config.continualGatheringPolicy = .gatherContinually
+            // After a weak moment catch up instead of staying seconds behind
+            config.audioJitterBufferMaxPackets = 50
+            config.audioJitterBufferFastAccelerate = true
             guard let fresh = Self.factory.peerConnection(with: config, constraints: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil), delegate: self) else {
                 return finish("Не удалось соединиться")
             }

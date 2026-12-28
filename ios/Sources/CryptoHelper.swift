@@ -93,20 +93,6 @@ final class CryptoHelper {
         peerKeys[peerId] != nil
     }
 
-    private func resolveKey(peerId: String?, passphrase: String) -> SymmetricKey {
-        if let pid = peerId, let ecdh = peerKeys[pid] {
-            return ecdh
-        }
-        let seed = passphrase.isEmpty ? "PulseBT-Default-E2E-Key-2026" : "PulseBT:\(passphrase)"
-        return SymmetricKey(data: SHA256.hash(data: Data(seed.utf8)))
-    }
-
-    func encrypt(_ plaintext: Data, peerId: String? = nil, passphrase: String) -> Data? {
-        let key = resolveKey(peerId: peerId, passphrase: passphrase)
-        guard let sealed = try? AES.GCM.seal(plaintext, using: key) else { return nil }
-        return sealed.combined
-    }
-
     /// Online chats use only the key agreed with the peer. There is no fallback key.
     func encryptOnline(_ plaintext: Data, peerId: String) -> Data? {
         guard let key = peerKeys[peerId] else { return nil }
@@ -116,69 +102,5 @@ final class CryptoHelper {
     func decryptOnline(_ combined: Data, peerId: String) -> Data? {
         guard let key = peerKeys[peerId], let box = try? AES.GCM.SealedBox(combined: combined) else { return nil }
         return try? AES.GCM.open(box, using: key)
-    }
-
-    func decrypt(_ combined: Data, peerId: String? = nil, passphrase: String) -> Data? {
-        // Try ECDH key first if available, then fallback to passphrase key
-        if let pid = peerId, let ecdh = peerKeys[pid],
-           let box = try? AES.GCM.SealedBox(combined: combined),
-           let plain = try? AES.GCM.open(box, using: ecdh) {
-            return plain
-        }
-        let key = resolveKey(peerId: nil, passphrase: passphrase)
-        guard let box = try? AES.GCM.SealedBox(combined: combined),
-              let plain = try? AES.GCM.open(box, using: key) else { return nil }
-        return plain
-    }
-}
-
-/// BLE Chunking: [0x50, msgId, chunkIdx, totalChunks, ...payload]
-final class BLEChunker {
-    private static let magic: UInt8 = 0x50
-    private static let maxChunkPayload = 160
-    private var nextMsgId: UInt8 = 1
-    private var buffers: [String: [UInt8: Data]] = [:]
-
-    func split(_ data: Data) -> [Data] {
-        let total = max(1, Int(ceil(Double(data.count) / Double(Self.maxChunkPayload))))
-        guard total <= 255 else { return [] }
-        let msgId = nextMsgId
-        nextMsgId = nextMsgId &+ 1
-        var chunks: [Data] = []
-        for idx in 0..<total {
-            let start = idx * Self.maxChunkPayload
-            let end = min(start + Self.maxChunkPayload, data.count)
-            var frame = Data([Self.magic, msgId, UInt8(idx), UInt8(total)])
-            frame.append(data[start..<end])
-            chunks.append(frame)
-        }
-        return chunks
-    }
-
-    func receive(_ frame: Data, from senderKey: String) -> Data? {
-        guard frame.count > 4, frame[0] == Self.magic else {
-            return frame // Unchunked fallback
-        }
-        let msgId = frame[1]
-        let idx = frame[2]
-        let total = Int(frame[3])
-        let payload = frame.subdata(in: 4..<frame.count)
-        let key = "\(senderKey)_\(msgId)"
-
-        var map = buffers[key] ?? [:]
-        map[idx] = payload
-        buffers[key] = map
-
-        if map.count == total {
-            buffers.removeValue(forKey: key)
-            var assembled = Data()
-            for i in 0..<total {
-                if let part = map[UInt8(i)] {
-                    assembled.append(part)
-                }
-            }
-            return assembled
-        }
-        return nil
     }
 }
