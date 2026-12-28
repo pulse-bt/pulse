@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.SurfaceTexture
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
@@ -27,6 +28,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.util.Base64
+import android.view.TextureView
 import android.view.accessibility.AccessibilityManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -792,14 +794,46 @@ private fun Waves(on: Boolean) {
     }
 }
 
+/** A picture over another picture: only a texture keeps its round corners there */
+@SuppressLint("ViewConstructor")
+private class SmallVideo(context: Context, private val track: VideoTrack) : TextureView(context), TextureView.SurfaceTextureListener {
+    private val drawer = EglRenderer("small")
+
+    init {
+        drawer.init(Calls.egl.eglBaseContext, EglBase.CONFIG_PLAIN, GlRectDrawer())
+        surfaceTextureListener = this
+        track.addSink(drawer)
+    }
+
+    fun stop() {
+        try { track.removeSink(drawer) } catch (_: Exception) {} // the call may be over already
+        drawer.release()
+    }
+
+    override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
+        drawer.setLayoutAspectRatio(width / height.coerceAtLeast(1).toFloat())
+        drawer.createEglSurface(texture)
+    }
+
+    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) =
+        drawer.setLayoutAspectRatio(width / height.coerceAtLeast(1).toFloat())
+
+    override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+        drawer.releaseEglSurface { texture.release() }
+        return false // released above, once nothing draws on it
+    }
+
+    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {}
+}
+
 @Composable
 private fun Surface(track: VideoTrack, modifier: Modifier, small: Boolean = false) = key(track) {
-    AndroidView({ context ->
+    if (small) AndroidView({ SmallVideo(it, track) }, modifier, onRelease = { it.stop() })
+    else AndroidView({ context ->
         SurfaceViewRenderer(context).apply {
             init(Calls.egl.eglBaseContext, null)
             setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
             setMirror(false)
-            if (small) setZOrderMediaOverlay(true)
             track.addSink(this)
         }
     }, modifier, onRelease = {
