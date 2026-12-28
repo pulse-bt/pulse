@@ -1310,13 +1310,27 @@ class ChatStore(
     private fun notify(user: String, title: String, text: String) {
         val intent = Intent(app, MainActivity::class.java).putExtra("chat", user).setAction("chat:$user")
         val tap = PendingIntent.getActivity(app, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val shown = if (Pref.on(Pref.PREVIEW)) text else "Новое сообщение"
+        // The last unread ones together, not only the newest
+        val lines = messages[user].orEmpty().takeLast(room(user)?.unread?.coerceIn(1, 6) ?: 1).filter { !it.mine && it.kind != "note" }
+        val style = NotificationCompat.InboxStyle()
+        if (Pref.on(Pref.PREVIEW) && lines.size > 1) lines.forEach { style.addLine(if (isGroup(user)) "${name(it.sender)}: ${it.text}" else it.text) } else style.addLine(shown)
+        fun act(what: String, flag: Int) = PendingIntent.getBroadcast(
+            app, 0, Intent(app, NoteReceiver::class.java).setAction("$what:$user").putExtra("chat", user), PendingIntent.FLAG_UPDATE_CURRENT or (if (flag == 0) PendingIntent.FLAG_IMMUTABLE else flag)
+        )
+        // The typed text comes back inside the intent, so this one has to be mutable. It names our own receiver
+        val replyAction = NotificationCompat.Action.Builder(0, "Ответить", act("reply", if (android.os.Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_UPDATE_CURRENT))
+            .addRemoteInput(androidx.core.app.RemoteInput.Builder("text").setLabel("Сообщение").build()).setAuthenticationRequired(true).build()
         val note = NotificationCompat.Builder(app, if (my.sound.value) "pulse_messages" else "pulse_silent")
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setColor(tone(user).argb)
             .setContentTitle(title)
-            .setContentText(if (Pref.on(Pref.PREVIEW)) text else "Новое сообщение")
+            .setContentText(shown)
             .setContentIntent(tap)
             .setAutoCancel(true)
+            .setStyle(style)
+            .addAction(replyAction)
+            .addAction(0, "Прочитано", act("read", 0))
             .build()
         try {
             notifications.notify(user, 1, note)
@@ -1447,4 +1461,15 @@ val OnlineMessage.largeEmoji: Boolean get() {
     var count = 0
     while (parts.next() != android.icu.text.BreakIterator.DONE) count++
     return count <= 3
+}
+
+/** "Reply" and "Read" on a notification */
+class NoteReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val store = (context.applicationContext as PulseApplication).store
+        val user = intent.getStringExtra("chat") ?: return
+        if (store.room(user) == null) return
+        androidx.core.app.RemoteInput.getResultsFromIntent(intent)?.getCharSequence("text")?.toString()?.let { store.sendText(user, it, store.timer(user).seconds, null) }
+        store.markRead(user)
+    }
 }

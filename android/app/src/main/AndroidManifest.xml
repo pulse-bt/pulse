@@ -68,6 +68,9 @@
         <receiver
             android:name=".CallReceiver"
             android:exported="false" />
+        <receiver
+            android:name=".NoteReceiver"
+            android:exported="false" />
 
         <receiver
             android:name=".StartReceiver"
