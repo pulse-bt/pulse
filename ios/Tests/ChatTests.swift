@@ -170,7 +170,7 @@ final class ChatTests: XCTestCase {
             Net.shared.update { $0.list = [proxy]; $0.chosen = proxy.id; $0.on = true }
             try await wait("связь через \(kind)") { mesh.onlineRelay.link == .ready }
             mesh.sendText("через \(kind)", in: chat)
-            try await wait("ответ через \(kind)") { back("text")?.text == "через \(kind)" }
+            try await wait("ответ через \(kind)") { mesh.messagesByChat[chat]?.contains { !$0.isFromMe && $0.isText && $0.text == "через \(kind)" } == true }
             let after = try await used(kind.rawValue)
             XCTAssertGreaterThanOrEqual(after, before + 2, "WebSocket мимо прокси \(kind)")
             proxy.password = "wrong"
