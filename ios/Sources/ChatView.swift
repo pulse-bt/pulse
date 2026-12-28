@@ -43,6 +43,8 @@ struct ChatView: View {
         return searching && !q.isEmpty ? all.filter { $0.text.localizedCaseInsensitiveContains(q) } : all
     }
 
+    @State private var scroll = ChatScroll()
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -75,7 +77,7 @@ struct ChatView: View {
                         .multilineTextAlignment(.center).padding(.horizontal, 40)
                         .foregroundColor(.quiet).padding(.top, 180)
                 }
-                Color.clear.frame(height: 1).id("end")
+                Color.clear.frame(height: 1).id("end").background(ScrollFinder(scroll: scroll))
             }
             .scrollDismissesKeyboard(.interactively)
             .background { Color.paper.overlay(tone.fill.opacity(0.05)).ignoresSafeArea() }
@@ -84,15 +86,20 @@ struct ChatView: View {
             .onAppear {
                 // Rows get their real height only once drawn, so the first jump can stop short
                 for wait in [0, 0.15, 0.4] {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + wait) { proxy.scrollTo("end", anchor: .bottom) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
+                        guard scroll.untouched else { return }
+                        proxy.scrollTo("end", anchor: .bottom)
+                        DispatchQueue.main.async { scroll.settle() }
+                    }
                 }
             }
             .onChange(of: mesh.messagesByChat[chatId]?.last?.id) { _ in
                 withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { scroll.settle(animated: true) }
             }
             .onChange(of: focused) { on in
                 guard on else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { scroll.settle(animated: true) }
             }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -732,4 +739,42 @@ struct PhotoViewer: View {
     }
 
     private func reset() { withAnimation(.snappy) { zoom = 1; baseZoom = 1; shift = .zero; baseShift = .zero } }
+}
+
+/// ScrollViewReader stops at the edge of the screen, under the input field. This goes on to the real end.
+@MainActor
+private final class ChatScroll {
+    weak var view: UIScrollView?
+    var untouched: Bool { view.map { !$0.isTracking && !$0.isDecelerating } ?? true }
+
+    func settle(animated: Bool = false) {
+        guard let view = view, untouched else { return }
+        view.layoutIfNeeded()
+        let end = view.contentSize.height + view.adjustedContentInset.bottom - view.bounds.height
+        let target = max(end, -view.adjustedContentInset.top)
+        guard abs(view.contentOffset.y - target) > 1 else { return }
+        view.setContentOffset(CGPoint(x: view.contentOffset.x, y: target), animated: animated)
+    }
+}
+
+private struct ScrollFinder: UIViewRepresentable {
+    let scroll: ChatScroll
+
+    final class Probe: UIView {
+        var found: ((UIScrollView) -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            var parent = superview
+            while let view = parent, !(view is UIScrollView) { parent = view.superview }
+            if let view = parent as? UIScrollView { found?(view) }
+        }
+    }
+
+    func makeUIView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.isUserInteractionEnabled = false
+        probe.found = { [scroll] in scroll.view = $0 }
+        return probe
+    }
+    func updateUIView(_ view: Probe, context: Context) {}
 }
