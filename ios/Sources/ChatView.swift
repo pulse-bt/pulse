@@ -27,6 +27,7 @@ struct ChatView: View {
     @State private var circling = false
     @State private var polling = false
     @State private var stickers = false
+    @State private var making = false
     @State private var preparing = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var ttl: TTLOption = .off
@@ -208,6 +209,7 @@ struct ChatView: View {
             if group != nil { GroupView(key: user) } else { PersonView(username: user, onSearch: { showPerson = false; searching = true }) { showPerson = false } }
         }
         .sheet(isPresented: $polling) { PollSheet(chatId: chatId) }
+        .sheet(isPresented: $making) { StickerMaker() }
         .sheet(item: $forwarding) { ForwardSheet(msg: $0) }
         .overlay { if let msg = photo { PhotoViewer(id: msg.id, data: msg.imageData ?? Data()) { photo = nil }.id(msg.id) } }
         .confirmationDialog("Удалить сообщение?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
@@ -387,17 +389,26 @@ struct ChatView: View {
                 }
             }
             if stickers && !canSend {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3), spacing: 6) {
-                    ForEach(Sticker.all.indices, id: \.self) { index in
-                        Button {
-                            mesh.sendSticker(index, in: chatId, ttl: ttl, replyTo: replyTo)
-                            replyTo = nil
-                            withAnimation(.snappy) { stickers = false }
-                        } label: { StickerView(index: index, alive: true).frame(maxWidth: 96) }
-                            .buttonStyle(.plain)
+                ScrollView {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3), spacing: 6) {
+                        Button { making = true } label: {
+                            VStack(spacing: 4) { Image(systemName: "plus").font(.system(size: 24)); Text("Свой").font(.subheadline.weight(.medium)) }
+                                .foregroundColor(tone.text).frame(width: 90, height: 90).background(tone.wash, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        }
+                        .buttonStyle(.plain).accessibilityLabel("Сделать свой стикер")
+                        ForEach(mesh.ownStickers, id: \.self) { file in
+                            Button { sent { mesh.sendSticker(file, in: chatId, ttl: ttl, replyTo: replyTo) } } label: { OwnSticker(data: try? Data(contentsOf: file)).frame(width: 92, height: 92) }
+                                .buttonStyle(.plain)
+                                .contextMenu { Button(role: .destructive) { mesh.removeSticker(file) } label: { Label("Удалить", systemImage: "trash") } }
+                        }
+                        ForEach(Sticker.all.indices, id: \.self) { index in
+                            Button { sent { mesh.sendSticker(index, in: chatId, ttl: ttl, replyTo: replyTo) } } label: { StickerView(index: index, alive: true).frame(maxWidth: 96) }
+                                .buttonStyle(.plain)
+                        }
                     }
+                    .padding(14)
                 }
-                .padding(14)
+                .frame(height: 300)
                 .glass(RoundedRectangle(cornerRadius: 26, style: .continuous))
                 .transition(.opacity)
             }
@@ -405,6 +416,12 @@ struct ChatView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .onChange(of: focused) { if $0 { stickers = false } }
+    }
+
+    private func sent(_ send: () -> Void) {
+        send()
+        replyTo = nil
+        withAnimation(.snappy) { stickers = false }
     }
 
     private func fieldButton(_ icon: String, _ label: String, _ run: @escaping () -> Void) -> some View {
@@ -679,7 +696,7 @@ struct Bubble: View {
                 }
                 .buttonStyle(.plain)
             }
-            if let data = msg.imageData, let image = AvatarCache.image(data) {
+            if let data = msg.imageData, msg.kind == nil, let image = AvatarCache.image(data) {
                 Button(action: onPhoto) {
                     Image(uiImage: image).resizable().scaledToFill()
                         .frame(width: 236, height: min(300, max(120, 236 * image.size.height / max(1, image.size.width))))
@@ -690,7 +707,8 @@ struct Bubble: View {
             } else if let audio = msg.audioData {
                 voice(audio)
             } else if msg.kind == "sticker" {
-                StickerView(index: msg.sticker ?? -1, alive: still == nil).frame(width: 132, height: 132)
+                Group { if let index = msg.sticker { StickerView(index: index, alive: still == nil) } else { OwnSticker(data: msg.imageData) } }
+                    .frame(width: 132, height: 132)
                 footer.frame(width: 132, alignment: .trailing)
             } else if msg.kind == "circle" {
                 CircleMessage(msg: msg, still: still)
@@ -843,6 +861,7 @@ struct Bubble: View {
             Button { UIPasteboard.general.string = msg.text } label: { Label("Скопировать", systemImage: "doc.on.doc") }
             if online && msg.isFromMe && msg.status.rank >= DeliveryStatus.sent.rank { Button(action: onEdit) { Label("Изменить", systemImage: "pencil") } }
         }
+        if msg.kind == "sticker", let png = msg.imageData { Button { mesh.addSticker(png); mesh.notice = "Стикер добавлен к твоим" } label: { Label("Добавить к своим", systemImage: "face.smiling") } }
         if let url = msg.localFile { ShareLink(item: url) { Label("Поделиться", systemImage: "square.and.arrow.up") } }
         if online && msg.ttlSeconds == 0 && (msg.file == nil || here) { Button(action: onForward) { Label("Переслать", systemImage: "arrowshape.turn.up.right") } }
         Button(role: .destructive, action: onDelete) { Label("Удалить", systemImage: "trash") }

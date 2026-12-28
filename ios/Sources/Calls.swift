@@ -637,35 +637,80 @@ struct CallView: View {
         }
     }
 
+    @State private var shown = true
+    @State private var corner = Alignment.topTrailing
+    @State private var move = CGSize.zero
+
+    private var video: Bool { call.peerCameraOn && call.remoteVideo != nil }
+    /// With a picture of the other person nothing stays in front of it for long
+    private var panel: Bool { shown || !video }
+
     var body: some View {
-        let profile = mesh.profiles[call.user], tone = mesh.tone(call.user), video = call.peerCameraOn && call.remoteVideo != nil
+        let profile = mesh.profiles[call.user], tone = mesh.tone(call.user)
         ZStack {
             LinearGradient(colors: [Color(UIColor(hex: tone.hex).mixed(with: .black, 0.55)), Color(UIColor(hex: 0x1A191F))], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
-            if video, let track = call.remoteVideo { VideoSurface(track: track, fill: true).ignoresSafeArea() }
-            VStack(spacing: 6) {
-                if !video {
-                    Avatar(name: profile?.display_name ?? call.user, tone: tone, photo: profile?.avatarImageData, size: 118)
-                        .background { Waves(on: call.isBusy) }.padding(.top, 70).padding(.bottom, 24)
+            if video, let track = call.remoteVideo {
+                VideoSurface(track: track, fill: true).ignoresSafeArea()
+                Color.clear.contentShape(Rectangle()).ignoresSafeArea().onTapGesture { withAnimation(.easeOut(duration: 0.2)) { shown.toggle() } }
+                    .accessibilityLabel(shown ? "Убрать кнопки" : "Показать кнопки").accessibilityAddTraits(.isButton)
+                if panel {
+                    VStack {
+                        LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .top, endPoint: .bottom).frame(height: 130)
+                        Spacer()
+                        LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .top, endPoint: .bottom).frame(height: 170)
+                    }
+                    .ignoresSafeArea().allowsHitTesting(false)
                 }
-                Text(profile?.display_name ?? "@\(call.user)").font(.system(size: video ? 20 : 32, weight: .semibold)).lineLimit(1)
-                Group { if let since = call.since { CallTimer(since: since, note: "зашифрован") } else { Text(status) } }.opacity(0.85)
-                if call.weak { Text("Плохая связь").font(.subheadline).opacity(0.85) }
-                if call.isMuted { note("Микрофон выключен, тебя не слышно") }
-                Spacer()
-                controls
             }
-            .padding(.top, video ? 54 : 0).padding(.horizontal, 14).padding(.bottom, 34)
-            if let track = call.localVideo {
-                VideoSurface(track: track, fill: true).frame(width: 108, height: 152).clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .onTapGesture { call.flipCamera() }.accessibilityLabel("Моя камера. Нажми, чтобы перевернуть")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(.trailing, 16).padding(.top, 54)
+            if panel {
+                VStack(spacing: video ? 0 : 6) {
+                    if !video {
+                        Avatar(name: profile?.display_name ?? call.user, tone: tone, photo: profile?.avatarImageData, size: 118)
+                            .background { Waves(on: call.isBusy) }.padding(.top, 70).padding(.bottom, 24)
+                    }
+                    Text(profile?.display_name ?? "@\(call.user)").font(.system(size: video ? 17 : 32, weight: .semibold)).lineLimit(1).padding(.horizontal, video ? 52 : 0)
+                    Group { if let since = call.since { CallTimer(since: since, note: video ? nil : "зашифрован") } else { Text(status) } }
+                        .font(video ? .subheadline : .body).opacity(0.85)
+                    if call.weak { Text("Плохая связь").font(video ? .footnote : .subheadline).opacity(0.85) }
+                    if call.isMuted && !video { note("Микрофон выключен, тебя не слышно") }
+                    Spacer().allowsHitTesting(false)
+                    controls.frame(maxWidth: video ? 300 : 600)
+                }
+                .padding(.top, video ? 4 : 0).padding(.horizontal, 14).padding(.bottom, video ? 12 : 34)
+                .transition(.opacity)
             }
-            if call.stage != .incoming {
+            if let track = call.localVideo { mine(track) }
+            if panel && call.stage != .incoming {
                 Button { call.minimised = true } label: { Image(systemName: "chevron.down").font(.system(size: 20, weight: .semibold)).frame(width: 48, height: 48).contentShape(Rectangle()) }
                     .accessibilityLabel("Свернуть звонок").frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(.leading, 10)
             }
         }
         .foregroundColor(.white).buttonStyle(.plain)
+        .statusBarHidden(!panel)
+        .task(id: "\(video) \(shown) \(call.isMuted) \(call.isLoud) \(call.cameraOn)") {
+            guard video else { return shown = true }
+            guard shown, !UIAccessibility.isVoiceOverRunning, (try? await Task.sleep(nanoseconds: 4_000_000_000)) != nil else { return }
+            withAnimation(.easeOut(duration: 0.3)) { shown = false }
+        }
+    }
+
+    /// My own camera. It moves to any corner, a tap turns the camera around
+    private func mine(_ track: RTCVideoTrack) -> some View {
+        let top = corner.vertical == .top, right = corner.horizontal == .trailing
+        return VideoSurface(track: track, fill: true).frame(width: video ? 90 : 108, height: video ? 126 : 152).clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .contentShape(Rectangle())
+            .onTapGesture { call.flipCamera() }.accessibilityLabel("Моя камера. Нажми, чтобы перевернуть")
+            .offset(move)
+            .gesture(DragGesture(minimumDistance: 8).onChanged { move = $0.translation }.onEnded { drag in
+                let far = drag.predictedEndTranslation
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                    corner = Alignment(horizontal: far.width > 80 ? .trailing : far.width < -80 ? .leading : corner.horizontal,
+                                       vertical: far.height > 80 ? .bottom : far.height < -80 ? .top : corner.vertical)
+                    move = .zero
+                }
+            })
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: corner).padding(.horizontal, 16)
+            .padding(.top, top && panel ? (video || !right ? 56 : 12) : 12).padding(.bottom, !top && panel ? (video ? 84 : 150) : 12)
     }
 
     private func note(_ text: String) -> some View {
@@ -688,16 +733,17 @@ struct CallView: View {
         }
     }
 
+    /// Over a picture the buttons are smaller and need no words
     private func round(_ icon: String, _ title: String, _ color: Color? = nil, on: Bool = false, _ run: @escaping () -> Void) -> some View {
         Button(action: run) {
             VStack(spacing: 8) {
-                Image(systemName: icon).font(.system(size: 24)).foregroundColor(on ? Color(UIColor(hex: 0x242226)) : .white)
-                    .frame(width: 64, height: 64).background(on ? Color.white : color ?? Color.white.opacity(0.17), in: Circle())
-                Text(title).font(.footnote).multilineTextAlignment(.center).lineLimit(2)
+                Image(systemName: icon).font(.system(size: video ? 21 : 24)).foregroundColor(on ? Color(UIColor(hex: 0x242226)) : .white)
+                    .frame(width: video ? 54 : 64, height: video ? 54 : 64).background(on ? Color.white : color ?? Color.white.opacity(video ? 0.26 : 0.17), in: Circle())
+                if !video { Text(title).font(.footnote).multilineTextAlignment(.center).lineLimit(2) }
             }
             .frame(maxWidth: .infinity)
         }
-        .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityLabel(title).accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
@@ -727,6 +773,17 @@ private struct Waves: View {
                 }
             }
         }
+    }
+}
+
+/// The bar of a running call stands above the screens, never on top of them
+struct MainView: View {
+    var body: some View {
+        VStack(spacing: 0) {
+            CallBar()
+            RootView()
+        }
+        .background(Color.paper.ignoresSafeArea())
     }
 }
 

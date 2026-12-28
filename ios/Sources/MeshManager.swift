@@ -43,6 +43,7 @@ final class MeshManager: NSObject, ObservableObject {
     @Published var typingUntil: [String: Date] = [:]
     @Published var transfers: [String: Double] = [:] // message id: 0...1
     @Published var notice: String?
+    @Published var ownStickers: [URL] = [] // see StickerMaker.swift
     @Published var linkRequest: LinkRequest?
     @Published var deviceCount = max(1, UserDefaults.standard.integer(forKey: "pulse_devices")) { didSet { UserDefaults.standard.set(deviceCount, forKey: "pulse_devices") } }
     var heldGroups: Set<String> = []
@@ -149,6 +150,7 @@ final class MeshManager: NSObject, ObservableObject {
         profiles = store?.profiles ?? [:]
         handledIds = Set(messagesByChat.values.joined().map(\.id))
         ensureSaved()
+        loadStickers()
     }
 
     /// Writes are batched. `now` skips the wait; `done` reports whether the file is on disk.
@@ -219,10 +221,11 @@ final class MeshManager: NSObject, ObservableObject {
     /// After the account is deleted nothing of it stays on this phone
     func eraseAccount() {
         clearAllHistory()
-        let file = storeURL
+        let file = storeURL, stickers = stickerFolder
         signOut()
         saveQueue.sync {}
         try? FileManager.default.removeItem(at: file)
+        try? FileManager.default.removeItem(at: stickers)
     }
 
     func renameAccount(to username: String) {
@@ -230,10 +233,12 @@ final class MeshManager: NSObject, ObservableObject {
         guard clean != myUsername.lowercased() else { return }
         saveHistory(now: true)
         saveQueue.sync {}
-        let old = storeURL, oldName = myUsername
+        let old = storeURL, oldStickers = stickerFolder, oldName = myUsername
         myUsername = clean
         try? FileManager.default.removeItem(at: storeURL)
         try? FileManager.default.moveItem(at: old, to: storeURL)
+        try? FileManager.default.moveItem(at: oldStickers, to: stickerFolder)
+        loadStickers()
         tellGroupsNewName(oldName)
         onlineRelay.connect(username: clean)
     }
@@ -255,6 +260,7 @@ final class MeshManager: NSObject, ObservableObject {
         myColor = ""
         myAvatarPhotoData = nil
         rooms = []
+        ownStickers = []
         messagesByChat = [:]
         outbox = []
         inFlight = []

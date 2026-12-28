@@ -450,7 +450,7 @@ struct GalleryView: View {
                 VStack(spacing: 14) {
                     Picker("Что показать", selection: $tab) { Text("Медиа").tag(0); Text("Файлы").tag(1); Text("Ссылки").tag(2) }.pickerStyle(.segmented)
                     if tab == 0 {
-                        let media = all.filter { $0.imageData != nil || $0.kind == "video" }
+                        let media = all.filter { $0.imageData != nil && $0.kind == nil || $0.kind == "video" }
                         if media.isEmpty { empty("Здесь будут фото и видео") }
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
                             ForEach(media) { msg in

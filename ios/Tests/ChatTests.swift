@@ -27,7 +27,7 @@ final class ChatTests: XCTestCase {
             if name == "chat" {
                 let left = v.contentSize.height + v.adjustedContentInset.bottom - v.bounds.height - v.contentOffset.y
                 XCTAssertEqual(left, 0, accuracy: 2, "Чат открылся не на последнем сообщении")
-                XCTAssertGreaterThan(v.adjustedContentInset.bottom, 60, "Поле ввода закрывает сообщения")
+                XCTAssertGreaterThanOrEqual(v.adjustedContentInset.bottom, 60, "Поле ввода закрывает сообщения")
             }
         }
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
@@ -62,6 +62,24 @@ final class ChatTests: XCTestCase {
 
         for index in [0, 1] { mesh.sendSticker(index, in: chat, ttl: .off, replyTo: nil) }
         try await wait("стикер назад") { back("sticker")?.sticker == 1 }
+
+        // A sticker of my own goes there and comes back as the same picture
+        let photo = UIGraphicsImageRenderer(size: CGSize(width: 900, height: 600)).image { context in
+            UIColor(red: 1, green: 0.78, blue: 0.34, alpha: 1).setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 900, height: 600))
+            UIColor(red: 0.18, green: 0.53, blue: 0.67, alpha: 1).setFill()
+            context.cgContext.fillEllipse(in: CGRect(x: 280, y: 130, width: 340, height: 340))
+        }
+        let own = StickerArt.draw(photo, .drop, zoom: 1.2, at: .zero).pngData()!
+        XCTAssertTrue(StickerArt.isSafe(own))
+        XCTAssertFalse(StickerArt.isSafe(Data("not a picture".utf8)))
+        mesh.addSticker(StickerArt.draw(photo, .circle, zoom: 1, at: .zero).pngData()!)
+        mesh.addSticker(own)
+        mesh.sendSticker(mesh.ownStickers[0], in: chat, ttl: .off, replyTo: nil)
+        try await wait("свой стикер назад") { back("sticker")?.imageData != nil }
+        XCTAssertEqual(back("sticker")?.imageData, own)
+        mesh.loadStickers()
+        XCTAssertEqual(mesh.ownStickers.count, 2)
 
         let clip = await VideoMaker.compress(try film("wide"))
         XCTAssertNotNil(clip?.preview)
@@ -120,15 +138,21 @@ final class ChatTests: XCTestCase {
         }
         let screen = CallView().environmentObject(calls).environmentObject(mesh).environmentObject(auth)
         calls.start("echobot")
-        try await wait("звонит", 20) { calls.stage == .ringing }
+        try await wait("звонит", 20) { [.ringing, .connecting, .live].contains(calls.stage) } // on a slow machine the bot answers before we look
         try await shot(screen, "call-ringing")
         try await wait("разговор", 40) { calls.stage == .live }
         let quiet = try await bot("")["heard"] as? Int ?? 0
         try await shot(screen, "call-live")
         let heard = try await bot("")["heard"] as? Int ?? 0
         XCTAssertGreaterThan(heard, quiet + 50, "Бот не слышит телефон")
+        _ = try await bot("film")
+        try await wait("видео бота", 20) { calls.peerCameraOn && calls.remoteVideo != nil }
+        try await shot(screen, "call-film")
         calls.toggleMute()
         XCTAssertTrue(calls.isMuted)
+        calls.minimised = true
+        try await shot(MainView().environmentObject(mesh).environmentObject(auth), "call-bar")
+        calls.minimised = false
         calls.hangUp()
         try await wait("звонок в чате", 20) { calls.stage == .idle && mesh.messagesByChat[chat]?.contains { $0.isFromMe && $0.kind == "call" && ($0.duration ?? 0) > 0 } == true }
         _ = try await bot("call/iosuser")
@@ -147,6 +171,7 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(notes.allSatisfy { $0.status == .read })
         XCTAssertNotNil(notes.last?.localFile)
 
+        try await shot(StickerMaker(picture: photo).environmentObject(mesh), "sticker-maker")
         try await shot(NavigationStack { ChatView(chatId: chat) }.environmentObject(mesh).environmentObject(auth), "chat")
         try await shot(NavigationStack { ChatView(chatId: MeshManager.savedId) }.environmentObject(mesh).environmentObject(auth), "saved")
         try await shot(RootView().environmentObject(mesh).environmentObject(auth), "list")

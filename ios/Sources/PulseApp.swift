@@ -21,7 +21,7 @@ struct PulseApp: App {
                 } else if auth.isAuthenticated && auth.waitsForLink {
                     LinkView()
                 } else if auth.isAuthenticated {
-                    RootView().safeAreaInset(edge: .top, spacing: 0) { CallBar() }
+                    MainView()
                 } else {
                     AuthView()
                 }

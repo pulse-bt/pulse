@@ -210,7 +210,7 @@ extension MeshManager {
             env = Envelope(k: "voice", d: audio.base64EncodedString(), dur: msg.duration, w: msg.waveform)
         }
         if let kind = msg.kind { // versions 6.0 and 6.1 show the text
-            env = Envelope(k: kind, x: kind == "call" ? ((msg.duration ?? 0) > 0 ? "Звонок" : "Пропущенный звонок") : "\(msg.text). Обнови Pulse, чтобы открыть", dur: msg.duration, f: msg.file, th: msg.preview?.base64EncodedString(), s: msg.sticker)
+            env = Envelope(k: kind, x: kind == "call" ? ((msg.duration ?? 0) > 0 ? "Звонок" : "Пропущенный звонок") : "\(msg.text). Обнови Pulse, чтобы открыть", d: kind == "sticker" ? msg.imageData?.base64EncodedString() : nil, dur: msg.duration, f: msg.file, th: msg.preview?.base64EncodedString(), s: msg.sticker)
         }
         env.r = msg.replyToId
         env.rt = msg.replyText
@@ -397,10 +397,11 @@ extension MeshManager {
             let ttl = max(0, env.ttl ?? 0)
             let file = env.f.flatMap { $0.isValid ? $0 : nil }
             let options = env.o.map { $0.prefix(10).map { String($0.prefix(100)) } } ?? []
+            let ownSticker = env.k == "sticker" && media.map(StickerArt.isSafe) == true
             let known: Bool
             switch env.k {
             case "call": known = true
-            case "sticker": known = env.s.map(Sticker.all.indices.contains) == true
+            case "sticker": known = ownSticker || env.s.map(Sticker.all.indices.contains) == true
             case "poll": known = options.count >= 2
             default: known = ["video", "circle", "file"].contains(env.k) && file != nil
             }
@@ -413,7 +414,7 @@ extension MeshManager {
             var msg = ChatMessage(
                 id: own ? env.mid ?? id : id, chatId: chatId, senderId: own ? myId : group ? from : chatId, senderName: own ? myName : profiles[from]?.display_name ?? "@\(from)",
                 text: env.k == "photo" ? "Фото" : env.k == "voice" ? "Голосовое сообщение" : title ?? env.x ?? "Сообщение из новой версии Pulse. Обнови приложение.",
-                imageData: env.k == "photo" ? media : nil, audioData: env.k == "voice" ? media : nil,
+                imageData: env.k == "photo" || ownSticker ? media : nil, audioData: env.k == "voice" ? media : nil,
                 timestamp: Date(), isFromMe: own, status: own ? .sent : .delivered, ttlSeconds: ttl,
                 expiresAt: ttl > 0 ? Date().addingTimeInterval(TimeInterval(ttl)) : nil
             )
@@ -425,7 +426,7 @@ extension MeshManager {
             msg.keep = env.kp == 1 || group ? true : nil
             if known {
                 msg.kind = env.k
-                msg.sticker = env.k == "sticker" ? env.s : nil
+                msg.sticker = env.k == "sticker" && !ownSticker ? env.s : nil
                 msg.options = env.k == "poll" ? Array(options) : nil
                 msg.preview = env.th.flatMap { Data(base64Encoded: $0) }
                 if let file = file, ["video", "circle", "file"].contains(env.k) {
