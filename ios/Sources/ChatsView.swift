@@ -4,22 +4,26 @@ struct RootView: View {
     @EnvironmentObject var mesh: MeshManager
     @State private var tab = 0
     @State private var path: [String] = []
+    @State private var settingsPath = NavigationPath()
 
     var body: some View {
         if #available(iOS 26.0, *) {
             TabView(selection: $tab) {
                 chats.tabItem { Label("Чаты", systemImage: "bubble.left.and.bubble.right") }.tag(0)
                 profile.tabItem { Label("Профиль", systemImage: "person") }.tag(1)
+                settings.tabItem { Label("Настройки", systemImage: "gearshape") }.tag(2)
             }
             .tint(.brand)
         } else {
             ZStack(alignment: .bottom) {
                 chats.opacity(tab == 0 ? 1 : 0).allowsHitTesting(tab == 0).accessibilityHidden(tab != 0)
                 profile.opacity(tab == 1 ? 1 : 0).allowsHitTesting(tab == 1).accessibilityHidden(tab != 1)
-                if path.isEmpty {
+                settings.opacity(tab == 2 ? 1 : 0).allowsHitTesting(tab == 2).accessibilityHidden(tab != 2)
+                if path.isEmpty && settingsPath.isEmpty {
                     HStack(spacing: 4) {
                         tabButton(0, "Чаты", "bubble.left.and.bubble.right")
                         tabButton(1, "Профиль", "person")
+                        tabButton(2, "Настройки", "gearshape")
                     }
                     .padding(5)
                     .glass(Capsule())
@@ -30,16 +34,18 @@ struct RootView: View {
         }
     }
 
-    private var chats: some View { NavigationStack(path: $path) { ChatsView(path: $path) } }
+    private var chats: some View { NavigationStack(path: $path) { ChatsView(path: $path) { tab = 2; settingsPath.append("proxy") } } }
     private var profile: some View { NavigationStack { MyProfileView() } }
+    private var settings: some View {
+        NavigationStack(path: $settingsPath) { SettingsView().navigationDestination(for: String.self) { _ in ProxyView() } }
+    }
 
     private func tabButton(_ index: Int, _ title: String, _ icon: String) -> some View {
         Button { tab = index } label: {
             Label(title, systemImage: icon)
-                .font(.system(size: 15, weight: .medium))
+                .labelStyle(TabStyle())
                 .foregroundColor(tab == index ? .brand : .quiet)
-                .padding(.horizontal, 18)
-                .frame(height: 44)
+                .frame(width: 92, height: 50)
                 .background(tab == index ? Color.brand.opacity(0.12) : .clear, in: Capsule())
         }
         .buttonStyle(.plain)
@@ -47,9 +53,16 @@ struct RootView: View {
     }
 }
 
+private struct TabStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(spacing: 2) { configuration.icon.font(.system(size: 18)); configuration.title.font(.system(size: 12, weight: .medium)) }
+    }
+}
+
 struct ChatsView: View {
     @EnvironmentObject var mesh: MeshManager
     @Binding var path: [String]
+    var onProxy: () -> Void = {}
     @State private var query = ""
     @State private var searching = false
     @State private var profileUser: RemoteUserProfile?
@@ -128,6 +141,7 @@ struct ChatsView: View {
         .scrollDismissesKeyboard(.immediately)
         .background(Color.paper.ignoresSafeArea())
         .safeAreaInset(edge: .top, spacing: 8) { header }
+        .overlay(alignment: .bottomTrailing) { ProxyCircle(onTap: onProxy).padding(.trailing, 16).padding(.bottom, 84) }
         .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(for: String.self) { ChatView(chatId: $0) }
         .onChange(of: query) { mesh.onlineRelay.searchUsers(query: $0) }
@@ -195,7 +209,7 @@ struct ChatsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     Text(user.display_name).font(.system(size: 17, weight: .medium)).foregroundColor(.ink)
-                    if user.verified { Image(systemName: "checkmark.seal.fill").font(.footnote).foregroundColor(.brand) }
+                    if let badge = user.shownBadge { BadgeView(badge: badge, size: 16) }
                 }
                 Text("@\(user.username)").font(.subheadline).foregroundColor(.quiet)
             }
@@ -230,6 +244,7 @@ struct ChatRow: View {
                 HStack(spacing: 5) {
                     Text(profile?.display_name ?? room.title)
                         .font(.system(size: 17, weight: unread > 0 ? .semibold : .medium)).foregroundColor(.ink).lineLimit(1)
+                    if let badge = profile?.shownBadge { BadgeView(badge: badge, size: 17) }
                     if let user = user, mesh.isMuted(user) {
                         Image(systemName: "bell.slash").font(.caption).foregroundColor(.quiet).accessibilityLabel("Без звука")
                     }

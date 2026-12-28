@@ -82,7 +82,7 @@ const person = async (name) => (await call("GET", "/api/user/" + name)).body;
   assert.match(await grant("list"), /ПОДДЕЛКА: @boris/);
   await sql("DELETE FROM admins WHERE user_id = $1", borisId);
   // Only admins see account ids
-  const seen = async (token) => [(await call("GET", "/api/user/boris", null, token)).body.id, (await call("GET", "/api/users/search?q=boris", null, token)).body[0].id];
+  const seen = async (token) => [(await call("GET", "/api/user/boris", null, token)).body.account_id, (await call("GET", "/api/users/search?q=boris", null, token)).body[0].account_id];
   assert.deepEqual(await seen(anna), [borisId, borisId]);
   assert.deepEqual(await seen(boris), [undefined, undefined]);
   assert.deepEqual(await seen(), [undefined, undefined]);
@@ -109,6 +109,9 @@ const person = async (name) => (await call("GET", "/api/user/" + name)).body;
   assert.deepEqual((await person("boris")).badges.sort(), ["beta", "help"]);
   await call("PUT", "/api/profile", { badge: "help" }, boris);
   assert.equal((await person("boris")).badge, "help");
+
+  assert.equal((await call("GET", "/api/session", null, owner)).body.role, "owner");
+  assert.equal((await call("GET", "/api/session", null, boris)).body.role, "");
 
   // --- A message waiting through a rename comes from the new name
   const clara = await join("clara");

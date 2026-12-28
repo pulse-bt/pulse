@@ -48,7 +48,7 @@ struct StickerView: View {
     }
 }
 
-/// The part of SVG path syntax the stickers use: M L H C S Q Z, absolute and relative
+/// The part of SVG path syntax the stickers use: M L H V C S Q Z, absolute and relative
 enum SVGPath {
     static func parse(_ text: String) -> Path {
         var path = Path()
@@ -83,6 +83,9 @@ enum SVGPath {
                 path.addLine(to: at)
             case "H":
                 at = CGPoint(x: base.x + number(), y: at.y)
+                path.addLine(to: at)
+            case "V":
+                at = CGPoint(x: at.x, y: base.y + number())
                 path.addLine(to: at)
             case "Q":
                 let c = point(), end = point()

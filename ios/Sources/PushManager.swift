@@ -67,7 +67,7 @@ final class PushManager: ObservableObject {
     private func send() {
         guard let token = token, let signature = signature, let topic = Bundle.main.bundleIdentifier,
               let req = request("PUT", ["token": token, "topic": topic, "team": signature.team, "sandbox": signature.sandbox]) else { return }
-        URLSession.shared.dataTask(with: req) { data, response, _ in
+        Net.shared.session.dataTask(with: req) { data, response, _ in
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             DispatchQueue.main.async {
@@ -79,7 +79,7 @@ final class PushManager: ObservableObject {
     /// Call before the session is erased
     func forget() {
         guard let token = token, let req = request("DELETE", ["token": token]) else { return }
-        URLSession.shared.dataTask(with: req).resume()
+        Net.shared.session.dataTask(with: req).resume()
     }
 
     /// The app has the message itself now, so the nameless push is no longer needed

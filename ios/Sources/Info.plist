@@ -17,9 +17,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>6.2.0</string>
+    <string>7.0.0</string>
     <key>CFBundleVersion</key>
-    <string>62</string>
+    <string>70</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>UIApplicationSceneManifest</key>
@@ -30,6 +30,8 @@
     <key>UIBackgroundModes</key>
     <array>
         <string>remote-notification</string>
+        <string>audio</string>
+        <string>voip</string>
     </array>
     <key>UILaunchScreen</key>
     <dict/>
@@ -47,12 +49,14 @@
     <key>NFCReaderUsageDescription</key>
     <string>Pulse использует NFC для быстрого добавления собеседников касанием.</string>
     <key>NSCameraUsageDescription</key>
-    <string>Pulse нужна камера, чтобы снимать фото, видео и кружки.</string>
+    <string>Pulse нужна камера, чтобы снимать фото, видео и кружки и для видеозвонков.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>Pulse сохраняет в галерею фото и видео, которые ты выбираешь.</string>
     <key>NSPhotoLibraryUsageDescription</key>
     <string>Pulse нужен доступ к фото, чтобы отправлять картинки в чате.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Pulse нужен доступ к микрофону для записи голосовых сообщений.</string>
+    <string>Pulse нужен доступ к микрофону для голосовых сообщений и звонков.</string>
+    <key>NSFaceIDUsageDescription</key>
+    <string>Face ID закрывает чаты Pulse от чужих глаз, если ты включишь это в настройках.</string>
 </dict>
 </plist>

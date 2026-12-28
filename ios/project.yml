@@ -3,12 +3,18 @@ options:
   bundleIdPrefix: com.pulsebt
   deploymentTarget:
     iOS: "16.0"
+packages:
+  WebRTC:
+    url: https://github.com/stasel/WebRTC
+    exactVersion: 159.0.0
 targets:
   Pulse:
     type: application
     platform: iOS
     sources:
       - path: Sources
+    dependencies:
+      - package: WebRTC
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.pulsebt.ios

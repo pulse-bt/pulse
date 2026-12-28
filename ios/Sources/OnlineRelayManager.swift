@@ -14,6 +14,9 @@ struct RemoteUserProfile: Identifiable, Hashable, Codable {
     let extra_usernames: [String]?
     let color: String?
     let proto: Int?
+    var badge: String? = nil      // the one the person chose to show
+    var badges: [String]? = nil   // confirmed by the server
+    var account_id: String? = nil // only for admins
 
     var isOnlineNow: Bool { is_online == true }
 
@@ -38,6 +41,12 @@ struct RemoteUserProfile: Identifiable, Hashable, Codable {
     }
 }
 
+struct LinkRequest: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let key: String
+}
+
 enum SendResult {
     case stored
     case rejected(String)
@@ -47,7 +56,9 @@ enum SendResult {
 /// Connection to the Pulse server. All state lives on the main thread.
 /// A message stays on the server until `acknowledge` is called for it.
 final class OnlineRelayManager: ObservableObject {
+    enum Link { case idle, connecting, ready, failed }
     @Published var isConnected = false
+    @Published private(set) var link = Link.idle
     @Published var searchResults: [RemoteUserProfile] = []
 
     static let httpBase = "https://pulsebt-chat.duckdns.org"
@@ -65,7 +76,13 @@ final class OnlineRelayManager: ObservableObject {
     /// The recipient did not appear for a week and the server gave up
     var onUndelivered: ((String) -> Void)?
     var onTyping: ((String) -> Void)?
-    var onSessionEnded: (() -> Void)?
+    var onSessionEnded: ((_ banned: Bool) -> Void)?
+    /// Another device of this account wants in: its session, name and key
+    var onLinkRequest: ((LinkRequest) -> Void)?
+    /// This device was let in
+    var onLinked: (() -> Void)?
+    var onCall: ((_ from: String, _ call: String, _ payload: String) -> Void)?
+    var onCallState: ((_ call: String, _ reached: Bool) -> Void)?
 
     private var token: String { KeychainHelper.load(key: "pulse_jwt") ?? "" }
 
@@ -105,6 +122,7 @@ final class OnlineRelayManager: ObservableObject {
         onMain {
             self.currentUsername = ""
             self.close()
+            self.link = .idle
             self.searchResults = []
         }
     }
@@ -122,15 +140,26 @@ final class OnlineRelayManager: ObservableObject {
 
     private func open() {
         close()
-        let task = URLSession.shared.webSocketTask(with: serverURL)
+        if link != .failed { link = .connecting }
+        let task = Net.shared.session.webSocketTask(with: serverURL)
         task.maximumMessageSize = 24 * 1024 * 1024
         wsTask = task
         task.resume()
         listen(task)
-        sendJSON(["type": "auth", "token": token, "ack": 1, "fail": 1])
+        sendJSON(["type": "auth", "token": token, "ack": 1, "fail": 1, "proto": 3])
         pingTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
             guard let self = self, let task = self.wsTask else { return }
             self.ping(task)
+        }
+    }
+
+    /// The way to the server changed (proxy)
+    func reopen() {
+        onMain {
+            guard !self.currentUsername.isEmpty else { return }
+            self.link = .connecting
+            self.retryDelay = 2
+            self.open()
         }
     }
 
@@ -151,6 +180,7 @@ final class OnlineRelayManager: ObservableObject {
     private func lost(_ task: URLSessionWebSocketTask) {
         guard task === wsTask else { return }
         close()
+        link = .failed
         guard !currentUsername.isEmpty else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, !self.currentUsername.isEmpty else { return }
@@ -182,12 +212,22 @@ final class OnlineRelayManager: ObservableObject {
         switch type {
         case "auth_ok":
             isConnected = true
+            link = .ready
             retryDelay = 2
-            onConnected?()
+            if json["linked"] as? Bool != false { onConnected?() } else { onLinked?() }
+        case "link":
+            if let id = json["id"] as? String, let key = json["key"] as? String { onLinkRequest?(LinkRequest(id: id, name: json["name"] as? String ?? "Устройство", key: key)) }
+        case "linked":
+            onLinked?()
+        case "call":
+            if let from = json["from"] as? String, let call = json["call"] as? String, let payload = json["payload"] as? String { onCall?(from, call, payload) }
+        case "call_state":
+            if let call = json["call"] as? String { onCallState?(call, json["reached"] as? Bool == true) }
         case "auth_error":
             currentUsername = ""
             close()
-            onSessionEnded?()
+            link = .idle
+            onSessionEnded?(json["banned"] as? Bool == true)
         case "msg":
             if let id = json["id"] as? String, let from = json["from"] as? String, let payload = json["payload"] as? String {
                 onMessageReceived?(id, from, payload)
@@ -205,6 +245,10 @@ final class OnlineRelayManager: ObservableObject {
     private func sendJSON(_ dict: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: dict) else { return }
         wsTask?.send(.string(String(decoding: data, as: UTF8.self))) { _ in }
+    }
+
+    func sendCall(to username: String, call: String, payload: String) {
+        onMain { self.sendJSON(["type": "call", "to": Self.clean(username), "call": call, "payload": payload]) }
     }
 
     // MARK: Messages
@@ -232,7 +276,7 @@ final class OnlineRelayManager: ObservableObject {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.httpBody = try? JSONSerialization.data(withJSONObject: ["id": id, "to": Self.clean(toUsername), "payload": payload, "notify": notify ? 1 : 0] as [String: Any])
-        URLSession.shared.dataTask(with: req) { data, response, _ in
+        Net.shared.session.dataTask(with: req) { data, response, _ in
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             DispatchQueue.main.async {
@@ -247,6 +291,13 @@ final class OnlineRelayManager: ObservableObject {
 
     // MARK: People
 
+    /// Admins get more in a profile, so the server has to know who asks
+    private func signed(_ url: URL) -> URLRequest {
+        var req = URLRequest(url: url)
+        if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        return req
+    }
+
     func searchUsers(query: String) {
         searchTask?.cancel()
         let q = Self.clean(query)
@@ -256,7 +307,7 @@ final class OnlineRelayManager: ObservableObject {
             searchResults = []
             return
         }
-        let task = URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+        let task = Net.shared.session.dataTask(with: signed(url)) { [weak self] data, _, _ in
             guard let data = data, let users = try? JSONDecoder().decode([RemoteUserProfile].self, from: data) else { return }
             DispatchQueue.main.async { self?.searchResults = users }
         }
@@ -272,7 +323,7 @@ final class OnlineRelayManager: ObservableObject {
             completion(nil)
             return
         }
-        URLSession.shared.dataTask(with: url) { data, _, _ in
+        Net.shared.session.dataTask(with: signed(url)) { data, _, _ in
             let profile = data.flatMap { try? JSONDecoder().decode(RemoteUserProfile.self, from: $0) }
             DispatchQueue.main.async { completion(profile) }
         }.resume()

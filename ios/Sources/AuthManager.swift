@@ -1,237 +1,215 @@
-import Foundation
 import CryptoKit
+import Foundation
+import UIKit
 
+struct SignedIn {
+    let username: String
+    let name: String
+    let bio: String
+    let avatar: String
+}
+
+@MainActor
 final class AuthManager: ObservableObject {
-    @Published var isAuthenticated: Bool = false
-    @Published var isOfflineGuest: Bool = false
-    @Published var email: String = ""
-    @Published var statusMessage: String = ""
-    @Published var isLoading: Bool = false
+    @Published var isAuthenticated = false
+    @Published var isOfflineGuest = false
+    @Published var email = ""
+    @Published var statusMessage = ""
+    @Published var isLoading = false
+    /// Shows the ban window instead of the sign-in form
+    @Published var isBanned = false
+    /// Signed in, but another device of this account has not let us in yet
+    @Published var waitsForLink = false
+    @Published private(set) var isAdmin = false
 
-    private let baseURL = "https://pulsebt-chat.duckdns.org"
+    static var device: [String: Any] { ["name": UIDevice.current.model + ", iOS " + UIDevice.current.systemVersion, "platform": "ios"] }
 
     init() {
-        if let token = KeychainHelper.load(key: "pulse_jwt"), !token.isEmpty {
-            self.isAuthenticated = true
-            self.email = KeychainHelper.load(key: "pulse_email") ?? ""
-        }
+        guard let token = token, !token.isEmpty else { return }
+        isAuthenticated = true
+        email = KeychainHelper.load(key: "pulse_email") ?? ""
+        waitsForLink = UserDefaults.standard.bool(forKey: "pulse_waits_link")
     }
 
-    var token: String? {
-        KeychainHelper.load(key: "pulse_jwt")
-    }
+    var token: String? { KeychainHelper.load(key: "pulse_jwt") }
 
-    func continueOffline() {
-        isOfflineGuest = true
-    }
-
+    /// Erases the session on this phone. The key stays, so the next sign-in here needs no other device
     func logout() {
-        PushManager.shared.forget()
-        KeychainHelper.delete(key: "pulse_jwt")
-        KeychainHelper.delete(key: "pulse_email")
-        KeychainHelper.delete(key: "pulse_backup_secret")
+        for key in ["pulse_jwt", "pulse_email", "pulse_backup_secret"] { KeychainHelper.delete(key: key) }
+        setWaiting(false)
         isAuthenticated = false
         isOfflineGuest = false
+        isAdmin = false
         email = ""
     }
 
-    func sendVerificationCode(email: String, onSent: (() -> Void)? = nil) {
-        isLoading = true
-        statusMessage = ""
-        var req = URLRequest(url: URL(string: "\(baseURL)/api/send-code")!)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: ["email": email])
-        URLSession.shared.dataTask(with: req) { [weak self] data, _, err in
-            DispatchQueue.main.async {
-                self?.isLoading = false
-                if err != nil {
-                    self?.statusMessage = "Нет связи с сервером"
-                    return
-                }
-                if let data = data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let errText = json["error"] as? String {
-                    self?.statusMessage = errText
-                } else {
-                    self?.statusMessage = ""
-                    onSent?()
-                }
-            }
-        }.resume()
+    /// Also tells the server, so that this phone leaves the list of devices
+    func signOut() {
+        PushManager.shared.forget()
+        if let token = token, let sid = Self.session(of: token) {
+            var req = URLRequest(url: URL(string: "\(OnlineRelayManager.httpBase)/api/sessions/\(sid)")!, timeoutInterval: 15)
+            req.httpMethod = "DELETE"
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            Net.shared.session.dataTask(with: req).resume()
+        }
+        logout()
     }
 
-    func register(email: String, password: String, code: String, username: String, displayName: String, publicKey: String, onSuccess: @escaping (String, String, String, String) -> Void) {
-        isLoading = true
-        statusMessage = ""
-        var req = URLRequest(url: URL(string: "\(baseURL)/api/register")!)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: [
-            "email": email,
-            "password": password,
-            "code": code,
-            "username": username,
-            "display_name": displayName,
-            "public_key": publicKey
-        ])
-
-        URLSession.shared.dataTask(with: req) { [weak self] data, resp, err in
-            DispatchQueue.main.async {
-                self?.isLoading = false
-                guard err == nil, let data = data,
-                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                    self?.statusMessage = "Нет связи с сервером Pulse"
-                    return
-                }
-                if let errText = json["error"] as? String {
-                    self?.statusMessage = errText
-                    return
-                }
-                if let tok = json["token"] as? String, let u = json["user"] as? [String: Any] {
-                    KeychainHelper.save(tok, key: "pulse_jwt")
-                    KeychainHelper.save(email, key: "pulse_email")
-                    KeychainHelper.save(password, key: "pulse_backup_secret")
-                    self?.email = email
-                    self?.isAuthenticated = true
-                    onSuccess(
-                        u["username"] as? String ?? username,
-                        u["display_name"] as? String ?? displayName,
-                        u["bio"] as? String ?? "",
-                        u["avatar"] as? String ?? "⚡️"
-                    )
-                }
-            }
-        }.resume()
+    static func session(of token: String) -> String? {
+        let parts = token.split(separator: ".")
+        guard parts.count == 3 else { return nil }
+        var text = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while text.count % 4 != 0 { text += "=" }
+        let json = Data(base64Encoded: text).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        return json?["sid"] as? String
     }
 
-    func login(email: String, password: String, publicKey: String, onSuccess: @escaping (String, String, String, String) -> Void) {
-        isLoading = true
-        statusMessage = ""
-        var req = URLRequest(url: URL(string: "\(baseURL)/api/login")!)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: [
-            "email": email,
-            "password": password,
-            "public_key": publicKey
-        ])
-
-        URLSession.shared.dataTask(with: req) { [weak self] data, resp, err in
-            DispatchQueue.main.async {
-                self?.isLoading = false
-                guard err == nil, let data = data,
-                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                    self?.statusMessage = "Нет связи с сервером Pulse"
-                    return
-                }
-                if let errText = json["error"] as? String {
-                    self?.statusMessage = errText
-                    return
-                }
-                if let tok = json["token"] as? String, let u = json["user"] as? [String: Any] {
-                    KeychainHelper.save(tok, key: "pulse_jwt")
-                    KeychainHelper.save(email, key: "pulse_email")
-                    KeychainHelper.save(password, key: "pulse_backup_secret")
-                    self?.email = email
-                    self?.isAuthenticated = true
-                    onSuccess(
-                        u["username"] as? String ?? "",
-                        u["display_name"] as? String ?? "",
-                        u["bio"] as? String ?? "",
-                        u["avatar"] as? String ?? "⚡️"
-                    )
-                }
-            }
-        }.resume()
+    private func setWaiting(_ on: Bool) {
+        waitsForLink = on
+        UserDefaults.standard.set(on, forKey: "pulse_waits_link")
     }
 
-    func syncProfile(username: String, displayName: String, bio: String, avatar: String, avatarPhotoBase64: String? = nil, color: String, completion: @escaping (String?) -> Void) {
-        guard let tok = token else {
-            completion("Войдите в аккаунт")
+    private func ask(_ method: String, _ path: String, _ body: [String: Any]) async -> Answer {
+        isLoading = true
+        statusMessage = ""
+        let answer = await API.call(method, path, body)
+        isLoading = false
+        if answer.banned { isBanned = true } else { statusMessage = answer.error ?? "" }
+        return answer
+    }
+
+    // MARK: Sign-in
+
+    func sendVerificationCode(email: String, reset: Bool = false, onSent: (() -> Void)? = nil) {
+        Task { if await ask("POST", reset ? "/api/reset-code" : "/api/send-code", ["email": email]).ok { onSent?() } }
+    }
+
+    func resetPassword(email: String, code: String, password: String, onDone: @escaping () -> Void) {
+        Task { if await ask("POST", "/api/reset", ["email": email, "code": code, "password": password]).ok { onDone() } }
+    }
+
+    func register(email: String, password: String, code: String, username: String, displayName: String, crypto: CryptoHelper, onSuccess: @escaping (SignedIn) -> Void) {
+        crypto.use(account: email)
+        Task {
+            let answer = await ask("POST", "/api/register", [
+                "email": email, "password": password, "code": code, "username": username,
+                "display_name": displayName, "public_key": crypto.publicKeyBase64, "device": Self.device
+            ])
+            finish(answer, email, password, crypto, onSuccess)
+        }
+    }
+
+    func login(email: String, password: String, crypto: CryptoHelper, onSuccess: @escaping (SignedIn) -> Void) {
+        crypto.use(account: email)
+        Task {
+            let answer = await ask("POST", "/api/login", ["email": email, "password": password, "public_key": crypto.publicKeyBase64, "device": Self.device])
+            finish(answer, email, password, crypto, onSuccess)
+        }
+    }
+
+    private func finish(_ answer: Answer, _ email: String, _ password: String, _ crypto: CryptoHelper, _ onSuccess: (SignedIn) -> Void) {
+        guard answer.ok, let token = answer.dict["token"] as? String, let user = answer.dict["user"] as? [String: Any] else { return }
+        KeychainHelper.save(token, key: "pulse_jwt")
+        KeychainHelper.save(email, key: "pulse_email")
+        KeychainHelper.save(password, key: "pulse_backup_secret")
+        crypto.remember(account: email)
+        self.email = email
+        setWaiting(answer.dict["linked"] as? Bool == false)
+        isAuthenticated = true
+        func text(_ key: String) -> String { user[key] as? String ?? "" }
+        onSuccess(SignedIn(username: text("username"), name: text("display_name"), bio: text("bio"), avatar: text("avatar")))
+    }
+
+    // MARK: Devices
+
+    /// Runs on every connection. Turns the sign-in of an older version into a device and learns our rights
+    func refreshSession(_ crypto: CryptoHelper) async {
+        guard let old = token else { return }
+        if Self.session(of: old) == nil {
+            let answer = await API.call("POST", "/api/session", ["device": Self.device])
+            guard answer.ok, let fresh = answer.dict["token"] as? String, token == old else { return }
+            KeychainHelper.save(fresh, key: "pulse_jwt")
+            crypto.remember(account: email)
+        }
+        let answer = await API.call("GET", "/api/session")
+        guard answer.ok else { return }
+        isAdmin = ["owner", "admin"].contains(answer.dict["role"] as? String ?? "")
+        if waitsForLink, answer.dict["linked"] as? Bool == true { takeKey(answer, crypto) }
+    }
+
+    /// The other device sealed the account key for this one
+    private func takeKey(_ answer: Answer, _ crypto: CryptoHelper) {
+        guard let box = answer.dict["box"] as? String, let key = answer.dict["key"] as? String, crypto.adopt(box: box, from: key) else {
+            statusMessage = "Не удалось принять ключ. Подтверди вход ещё раз"
             return
         }
-        var req = URLRequest(url: URL(string: "\(baseURL)/api/profile")!)
-        req.httpMethod = "PUT"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-        var payload: [String: Any] = [
-            "username": username,
-            "display_name": displayName,
-            "bio": bio,
-            "avatar": avatar,
-            "color": color
-        ]
-        if let photo = avatarPhotoBase64 {
-            payload["avatar_photo"] = photo
-        }
-        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
-        URLSession.shared.dataTask(with: req) { data, _, _ in
-            let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            DispatchQueue.main.async {
-                guard let json = json else { return completion("Нет связи с сервером") }
-                if let err = json["error"] as? String { return completion(err) }
-                if let newTok = json["token"] as? String { KeychainHelper.save(newTok, key: "pulse_jwt") }
-                completion(nil)
-            }
-        }.resume()
+        crypto.remember(account: email)
+        setWaiting(false)
     }
+
+    /// Without the other device: a new key, everybody else is signed out
+    func startFresh(password: String, crypto: CryptoHelper) async -> Bool {
+        let answer = await ask("PUT", "/api/session", ["password": password, "public_key": crypto.publicKeyBase64])
+        if answer.ok { setWaiting(false) }
+        return answer.ok
+    }
+
+    func deleteAccount(password: String) async -> String? {
+        let answer = await API.call("DELETE", "/api/account", ["password": password])
+        return answer.error
+    }
+
+    // MARK: Profile
+
+    func syncProfile(username: String, displayName: String, bio: String, avatar: String, avatarPhotoBase64: String? = nil, color: String, badge: String? = nil, completion: @escaping (String?) -> Void) {
+        var body: [String: Any] = ["username": username, "display_name": displayName, "bio": bio, "avatar": avatar, "color": color]
+        body["avatar_photo"] = avatarPhotoBase64
+        body["badge"] = badge
+        Task {
+            let answer = await API.call("PUT", "/api/profile", body)
+            if let token = answer.dict["token"] as? String { KeychainHelper.save(token, key: "pulse_jwt") }
+            completion(answer.error)
+        }
+    }
+
+    // MARK: Backup
 
     /// Encrypted on the device with a key made from the password. The server sees the password at sign-in,
     /// so this protects against a database leak, not against the server itself.
+    private var backupKey: SymmetricKey? {
+        KeychainHelper.load(key: "pulse_backup_secret").map { SymmetricKey(data: SHA256.hash(data: Data("PulseZKBackup:\(email):\($0)".utf8))) }
+    }
+
     func uploadEncryptedBackup(historyData: Data) {
-        guard let tok = token, let secret = KeychainHelper.load(key: "pulse_backup_secret") else {
-            statusMessage = "Войдите в аккаунт для облачного бэкапа"
+        guard let key = backupKey, let sealed = try? AES.GCM.seal(historyData, using: key).combined else {
+            statusMessage = "Войди в аккаунт, чтобы сохранить копию"
             return
         }
-        let key = SymmetricKey(data: SHA256.hash(data: Data("PulseZKBackup:\(email):\(secret)".utf8)))
-        guard let sealed = try? AES.GCM.seal(historyData, using: key),
-              let combined = sealed.combined else { return }
-
-        var req = URLRequest(url: URL(string: "\(baseURL)/api/backup")!)
-        req.httpMethod = "PUT"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: [
-            "encrypted_blob": combined.base64EncodedString()
-        ])
-
-        URLSession.shared.dataTask(with: req) { [weak self] _, resp, _ in
-            DispatchQueue.main.async {
-                if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
-                    self?.statusMessage = "✓ Зашифрованный бэкап сохранён"
-                } else {
-                    self?.statusMessage = "Ошибка загрузки бэкапа"
-                }
-            }
-        }.resume()
+        statusMessage = "Сохраняем…"
+        Task {
+            let answer = await API.call("PUT", "/api/backup", ["encrypted_blob": sealed.base64EncodedString()])
+            statusMessage = answer.error ?? "Копия сохранена"
+        }
     }
 
     func restoreEncryptedBackup(onRestored: @escaping (Data) -> Void) {
-        guard let tok = token, let secret = KeychainHelper.load(key: "pulse_backup_secret") else {
-            statusMessage = "Войдите в аккаунт для восстановления"
+        guard let key = backupKey else {
+            statusMessage = "Войди в аккаунт, чтобы восстановить чаты"
             return
         }
-        var req = URLRequest(url: URL(string: "\(baseURL)/api/backup")!)
-        req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-
-        URLSession.shared.dataTask(with: req) { [weak self] data, resp, _ in
-            DispatchQueue.main.async {
-                guard let data = data,
-                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let b64 = json["encrypted_blob"] as? String,
-                      let combined = Data(base64Encoded: b64) else {
-                    self?.statusMessage = "Бэкап не найден на сервере"
-                    return
-                }
-                let key = SymmetricKey(data: SHA256.hash(data: Data("PulseZKBackup:\(self?.email ?? ""):\(secret)".utf8)))
-                if let box = try? AES.GCM.SealedBox(combined: combined),
-                   let plain = try? AES.GCM.open(box, using: key) {
-                    onRestored(plain)
-                    self?.statusMessage = "✓ Чаты и медиа восстановлены!"
-                } else {
-                    self?.statusMessage = "Не удалось расшифровать бэкап"
-                }
+        statusMessage = "Загружаем…"
+        Task {
+            let answer = await API.call("GET", "/api/backup")
+            guard let sealed = (answer.dict["encrypted_blob"] as? String).flatMap({ Data(base64Encoded: $0) }) else {
+                statusMessage = answer.code == 0 ? answer.error ?? "" : "Копии на сервере нет"
+                return
             }
-        }.resume()
+            guard let box = try? AES.GCM.SealedBox(combined: sealed), let plain = try? AES.GCM.open(box, using: key) else {
+                statusMessage = "Копия сделана с другим паролем, открыть её нельзя"
+                return
+            }
+            onRestored(plain)
+            statusMessage = "Чаты восстановлены"
+        }
     }
 }

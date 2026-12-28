@@ -11,6 +11,7 @@ struct PersonView: View {
     let onMessage: () -> Void
     @State private var copied = false
     @State private var confirmClear = false
+    @State private var card: Badge?
 
     var body: some View {
         let profile = mesh.profiles[username]
@@ -22,12 +23,14 @@ struct PersonView: View {
                     Avatar(name: profile?.display_name ?? username, tone: tone, photo: profile?.avatarImageData, size: 128).padding(.bottom, 8)
                     HStack(spacing: 6) {
                         Text(profile?.display_name ?? "@\(username)").font(.title.weight(.semibold)).foregroundColor(.ink)
-                        if profile?.verified == true { Image(systemName: "checkmark.seal.fill").foregroundColor(.brand).accessibilityLabel("Подтверждён") }
+                        if let badge = profile?.shownBadge { Button { card = badge } label: { BadgeView(badge: badge, size: 26) } }
                     }
                     Text(profile?.statusText ?? "").foregroundColor(.quiet)
+                    BadgeChips(badges: (profile?.allBadges ?? []).filter { $0 != profile?.shownBadge }, card: $card)
                 }
                 HStack(spacing: 10) {
                     action("Написать", "bubble.left", tone, onMessage)
+                    action("Позвонить", "phone", tone) { dismiss(); CallCenter.shared.start(username) }
                     action(muted ? "Со звуком" : "Без звука", muted ? "bell" : "bell.slash", tone) { mesh.setMuted(!muted, username) }
                     if let onSearch = onSearch { action("Поиск", "magnifyingglass", tone, onSearch) }
                 }
@@ -49,6 +52,7 @@ struct PersonView: View {
                         CardRow(title: blocked ? "Разблокировать" : "Заблокировать", icon: "hand.raised", color: blocked ? .ink : .danger)
                     }
                 }
+                if let profile = profile, profile.account_id != nil, username != mesh.myUsername { AdminCard(profile: profile) { dismiss() } }
                 if let code = mesh.crypto.fingerprint(for: username) {
                     Text("Код шифрования: \(code)\nСравните его с кодом на телефоне собеседника. Если совпадает, переписку читаете только вы двое.")
                         .font(.footnote).foregroundColor(.quiet).multilineTextAlignment(.center)
@@ -62,6 +66,7 @@ struct PersonView: View {
             Button { dismiss() } label: { GlassIcon(system: "xmark") }.buttonStyle(.plain).padding(14).accessibilityLabel("Закрыть")
         }
         .onAppear { mesh.withPeer(username, refresh: true) { _ in } }
+        .sheet(item: $card) { BadgeCard(badge: $0) }
         .confirmationDialog("Очистить переписку на этом телефоне?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Очистить", role: .destructive) { mesh.clearChat(chatId: MeshManager.onlinePrefix + username) }
         }
@@ -84,6 +89,29 @@ struct PersonView: View {
             Text(value).foregroundColor(color)
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18).padding(.vertical, 10).contentShape(Rectangle())
+    }
+}
+
+/// The badges not shown next to the name
+struct BadgeChips: View {
+    let badges: [Badge]
+    @Binding var card: Badge?
+    var body: some View {
+        if !badges.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { chips }
+                VStack(spacing: 8) { chips }
+            }
+            .buttonStyle(.plain).padding(.top, 8)
+        }
+    }
+    private var chips: some View {
+        ForEach(badges) { badge in
+            Button { card = badge } label: {
+                HStack(spacing: 7) { BadgeView(badge: badge, size: 24); Text(badge.title).font(.subheadline).foregroundColor(.ink) }
+                    .padding(.leading, 9).padding(.trailing, 14).frame(height: 44).background(Color.card, in: Capsule())
+            }
+        }
     }
 }
 
@@ -114,55 +142,26 @@ struct CardRow: View {
 struct MyProfileView: View {
     @EnvironmentObject var mesh: MeshManager
     @EnvironmentObject var auth: AuthManager
-    @AppStorage("pulse_theme") private var theme = "system"
     @State private var editing = false
-    @State private var confirmExit = false
-    @State private var confirmRestore = false
+    @State private var card: Badge?
 
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
                 VStack(spacing: 6) {
                     Avatar(name: mesh.myName, tone: mesh.myTone, photo: mesh.myAvatarPhotoData, size: 112).padding(.bottom, 8)
-                    Text(mesh.myName).font(.title.weight(.semibold)).foregroundColor(.ink)
+                    HStack(spacing: 6) {
+                        Text(mesh.myName).font(.title.weight(.semibold)).foregroundColor(.ink)
+                        if let badge = mesh.myBadge { Button { card = badge } label: { BadgeView(badge: badge, size: 28) } }
+                    }
                     if !mesh.myUsername.isEmpty { Text("@\(mesh.myUsername)").foregroundColor(.quiet) }
                     if !mesh.myBio.isEmpty { Text(mesh.myBio).foregroundColor(.ink).multilineTextAlignment(.center) }
                 }
                 if auth.isAuthenticated {
                     CardGroup { Button { editing = true } label: { CardRow(title: "Изменить профиль и цвет", icon: "paintpalette") } }
+                    if !mesh.extraUsernames.isEmpty { ExtraNames(names: mesh.extraUsernames) }
+                    if mesh.myBadges.count > 1 { badges }
                 }
-                if auth.isAuthenticated && !mesh.extraUsernames.isEmpty { ExtraNames(names: mesh.extraUsernames) }
-                CardGroup {
-                    HStack(spacing: 14) {
-                        Image(systemName: "circle.lefthalf.filled").frame(width: 24)
-                        Text("Тема")
-                        Spacer()
-                        Picker("Тема", selection: $theme) {
-                            Text("Системная").tag("system")
-                            Text("Светлая").tag("light")
-                            Text("Тёмная").tag("dark")
-                        }
-                        .tint(.brand)
-                    }
-                    .foregroundColor(.ink).padding(.leading, 18).padding(.trailing, 6).frame(minHeight: 48)
-                    toggle("Звук уведомлений", "bell", $mesh.soundEnabled)
-                    toggle("Вибрация", "iphone.radiowaves.left.and.right", $mesh.hapticsEnabled)
-                }
-                if auth.isAuthenticated {
-                    CardGroup {
-                        Button { mesh.exportHistoryData().map { auth.uploadEncryptedBackup(historyData: $0) } } label: {
-                            CardRow(title: "Сохранить копию чатов", icon: "icloud.and.arrow.up")
-                        }
-                        Button { confirmRestore = true } label: { CardRow(title: "Восстановить чаты", icon: "icloud.and.arrow.down") }
-                    }
-                    if !auth.statusMessage.isEmpty { Text(auth.statusMessage).font(.footnote).foregroundColor(.quiet) }
-                }
-                CardGroup {
-                    Button { confirmExit = true } label: {
-                        CardRow(title: auth.isAuthenticated ? "Выйти" : "Войти в аккаунт", icon: "rectangle.portrait.and.arrow.right", color: auth.isAuthenticated ? .danger : .ink)
-                    }
-                }
-                Text("Pulse \((Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "")").font(.footnote).foregroundColor(.quiet)
             }
             .buttonStyle(.plain)
             .padding(.horizontal, 18).padding(.top, 28).padding(.bottom, 100)
@@ -171,20 +170,27 @@ struct MyProfileView: View {
         .onAppear(perform: mesh.loadExtraNames)
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $editing) { EditProfileSheet() }
-        .confirmationDialog(auth.isAuthenticated ? "Выйти из аккаунта? Чаты останутся на телефоне и откроются, когда ты войдёшь снова." : "Перейти ко входу?", isPresented: $confirmExit, titleVisibility: .visible) {
-            Button(auth.isAuthenticated ? "Выйти" : "Продолжить", role: auth.isAuthenticated ? .destructive : nil) {
-                mesh.signOut()
-                auth.logout()
-            }
-        }
-        .confirmationDialog("Чаты на телефоне заменятся сохранённой копией.", isPresented: $confirmRestore, titleVisibility: .visible) {
-            Button("Восстановить", role: .destructive) { auth.restoreEncryptedBackup { mesh.importHistoryData($0) } }
-        }
+        .sheet(item: $card) { BadgeCard(badge: $0) }
     }
 
-    private func toggle(_ title: String, _ icon: String, _ value: Binding<Bool>) -> some View {
-        Toggle(isOn: value) { HStack(spacing: 14) { Image(systemName: icon).frame(width: 24); Text(title) } }
-            .tint(Color.brandFill).foregroundColor(.ink).padding(.horizontal, 18).frame(minHeight: 48)
+    private var badges: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Какой бейджик показывать рядом с именем").font(.subheadline).foregroundColor(.quiet).padding(.leading, 6)
+            CardGroup {
+                ForEach(mesh.myBadges) { badge in
+                    Button { mesh.showBadge(badge) } label: {
+                        HStack(spacing: 14) {
+                            BadgeView(badge: badge, size: 26)
+                            Text(badge.title).foregroundColor(.ink)
+                            Spacer()
+                            if mesh.myBadge == badge { Image(systemName: "checkmark").foregroundColor(.brand) }
+                        }
+                        .padding(.horizontal, 18).frame(minHeight: 50).contentShape(Rectangle())
+                    }
+                    .accessibilityAddTraits(mesh.myBadge == badge ? .isSelected : [])
+                }
+            }
+        }
     }
 }
 

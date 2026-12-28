@@ -43,8 +43,8 @@ final class ChatTests: XCTestCase {
 
     func testEverythingComesBack() async throws {
         let mesh = MeshManager(), auth = AuthManager()
-        auth.register(email: "ios@x.test", password: "secret1", code: "", username: "iosuser", displayName: "Марк", publicKey: mesh.crypto.publicKeyBase64) { name, _, _, _ in
-            mesh.switchAccount(username: name)
+        auth.register(email: "ios@x.test", password: "secret1", code: "", username: "iosuser", displayName: "Марк", crypto: mesh.crypto) { me in
+            mesh.switchAccount(username: me.username)
         }
         try await wait("подключение") { mesh.onlineRelay.isConnected }
         _ = mesh.openOnlineChat(username: "echobot")

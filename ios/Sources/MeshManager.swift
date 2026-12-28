@@ -59,6 +59,11 @@ final class MeshManager: NSObject, ObservableObject {
     @Published var typingUntil: [String: Date] = [:]
     @Published var transfers: [String: Double] = [:] // message id: 0...1
     @Published var notice: String?
+    @Published var linkRequest: LinkRequest?
+    @Published var deviceCount = 1
+    @Published var myBadges: [Badge] = []
+    @Published var myBadge: Badge?
+    var onSignedOn: (() -> Void)?
     var transferTasks: [String: Task<Void, Never>] = [:]
     var activeChatId: String?
     var outbox: [OutboxItem] = []
@@ -223,7 +228,35 @@ final class MeshManager: NSObject, ObservableObject {
         onlineRelay.fetchUserProfile(username: me) { [weak self] profile in
             guard let self = self, let profile = profile, self.myUsername == me else { return }
             self.extraUsernames = profile.extra_usernames ?? []
+            self.myBadges = profile.allBadges
+            self.myBadge = profile.shownBadge
         }
+    }
+
+    func showBadge(_ badge: Badge) {
+        let old = myBadge
+        myBadge = badge
+        Task { @MainActor in
+            if let error = await API.call("PUT", "/api/profile", ["badge": badge.rawValue]).error { myBadge = old; notice = error }
+        }
+    }
+
+    /// This device was let into the account
+    func linked() { onlineRelay.reconnectIfNeeded(); onlineRelay.connect(username: myUsername) }
+
+    func countDevices() {
+        Task { @MainActor in
+            if let list = await API.call("GET", "/api/sessions").json as? [[String: Any]] { deviceCount = list.filter { $0["linked"] as? Bool != false }.count }
+        }
+    }
+
+    /// After the account is deleted nothing of it stays on this phone
+    func eraseAccount() {
+        clearAllHistory()
+        let file = storeURL
+        signOut()
+        saveQueue.sync {}
+        try? FileManager.default.removeItem(at: file)
     }
 
     func renameAccount(to username: String) {
@@ -244,6 +277,10 @@ final class MeshManager: NSObject, ObservableObject {
         saveHistory(now: true)
         saveQueue.sync {}
         myUsername = ""
+        myBadges = []
+        myBadge = nil
+        deviceCount = 1
+        linkRequest = nil
         extraUsernames = []
         transferTasks.values.forEach { $0.cancel() }
         myName = UIDevice.current.name

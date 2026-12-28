@@ -7,17 +7,29 @@ struct PulseApp: App {
     @StateObject private var mesh = MeshManager()
     @StateObject private var updater = UpdateChecker()
     @StateObject private var auth = AuthManager()
+    @StateObject private var lock = AppLock()
+    @ObservedObject private var calls = CallCenter.shared
     @AppStorage("pulse_theme") private var theme = "system"
+
+    init() { Pref.register() }
 
     var body: some Scene {
         WindowGroup {
             Group {
-                if auth.isAuthenticated || auth.isOfflineGuest {
-                    RootView()
+                if auth.isBanned {
+                    BannedView()
+                } else if auth.isAuthenticated && auth.waitsForLink {
+                    LinkView()
+                } else if auth.isAuthenticated || auth.isOfflineGuest {
+                    RootView().safeAreaInset(edge: .top, spacing: 0) { CallBar() }
                 } else {
                     AuthView()
                 }
             }
+            .overlay { if calls.stage != .idle, !calls.minimised, !(calls.stage == .incoming && calls.systemShowsIncoming) { CallView().transition(.opacity) } }
+            .animation(.easeOut(duration: 0.2), value: calls.stage == .idle || calls.minimised)
+            .overlay { if lock.isLocked && !calls.isBusy { LockView(lock: lock) } }
+            .sheet(item: $mesh.linkRequest) { LetInSheet(request: $0).environmentObject(mesh) }
             .environmentObject(mesh)
             .environmentObject(updater)
             .environmentObject(auth)
@@ -25,18 +37,28 @@ struct PulseApp: App {
             .onAppear {
                 updater.checkSilently()
                 PushManager.shared.onWake = { mesh.onlineRelay.reconnectIfNeeded() }
-                mesh.onlineRelay.onSessionEnded = {
+                mesh.onlineRelay.onSessionEnded = { banned in
+                    CallCenter.shared.hangUp()
                     mesh.signOut()
                     auth.logout()
-                    auth.statusMessage = "Сессия закончилась, войди снова"
+                    auth.isBanned = banned
+                    auth.statusMessage = banned ? "" : "Сессия закончилась, войди снова"
                 }
+                mesh.onlineRelay.onLinked = { Task { await auth.refreshSession(mesh.crypto); if !auth.waitsForLink { mesh.linked() } } }
+                mesh.onSignedOn = { Task { await auth.refreshSession(mesh.crypto) } }
+                if mesh.onlineRelay.isConnected { mesh.onSignedOn?() }
+                CallCenter.shared.setup(mesh)
+                CallKeeper.shared.refresh()
+                Task { await lock.unlock() }
             }
             .onChange(of: scenePhase) { phase in
                 if phase == .active {
+                    Task { await lock.unlock() }
                     mesh.onlineRelay.reconnectIfNeeded()
                     PushManager.clearPlaceholders()
                     if let chat = mesh.activeChatId { mesh.markRead(chat) }
                 } else if phase == .background {
+                    lock.hide()
                     mesh.saveHistory(now: true)
                 }
             }

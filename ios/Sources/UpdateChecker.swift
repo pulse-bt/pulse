@@ -12,7 +12,7 @@ final class UpdateChecker: ObservableObject {
         req.timeoutInterval = 6
         req.setValue("Pulse-iOS", forHTTPHeaderField: "User-Agent")
 
-        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+        Net.shared.session.dataTask(with: req) { [weak self] data, response, error in
             guard error == nil,
                   let http = response as? HTTPURLResponse, http.statusCode == 200,
                   let data = data,

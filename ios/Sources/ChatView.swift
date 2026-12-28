@@ -56,6 +56,7 @@ struct ChatView: View {
                         if newDay {
                             Text(When.day(msg.timestamp)).font(.footnote.weight(.medium)).foregroundColor(.quiet).padding(.vertical, 14)
                         }
+                        if msg.kind == "note" { NoteRow(msg: msg).padding(.vertical, 8).id(msg.id) } else {
                         Bubble(
                             msg: msg, tone: tone, isGroup: user.isEmpty && !saved,
                             onReply: { replyTo = msg; editing = nil; focused = true },
@@ -68,6 +69,7 @@ struct ChatView: View {
                         )
                         .padding(.top, !newDay && previous?.isFromMe != msg.isFromMe ? 10 : 3)
                         .id(msg.id)
+                        }
                     }
                 }
                 .padding(.horizontal, 12)
@@ -182,7 +184,10 @@ struct ChatView: View {
                     HStack(spacing: 10) {
                         if saved { SavedAvatar(size: 34) } else { Avatar(name: title, tone: tone, photo: profile?.avatarImageData, size: 34) }
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(title).font(.system(size: 16, weight: .semibold)).foregroundColor(.ink).lineLimit(1)
+                            HStack(spacing: 5) {
+                                Text(title).font(.system(size: 16, weight: .semibold)).foregroundColor(.ink).lineLimit(1)
+                                if let badge = profile?.shownBadge { BadgeView(badge: badge, size: 16) }
+                            }
                             Text(mesh.typingUntil[user] != nil ? "печатает…" : saved ? "видишь только ты" : profile?.statusText ?? "")
                                 .font(.system(size: 12)).foregroundColor(mesh.typingUntil[user] != nil ? tone.text : .quiet).lineLimit(1)
                         }
@@ -192,6 +197,9 @@ struct ChatView: View {
                     .frame(height: 44)
                     .contentShape(Capsule())
                     .glass(Capsule(), tint: tone.text)
+                }
+                if !user.isEmpty {
+                    Button { focused = false; CallCenter.shared.start(user) } label: { GlassIcon(system: "phone", tint: tone.text) }.accessibilityLabel("Позвонить")
                 }
                 Button { withAnimation(.snappy) { searching.toggle(); query = "" } } label: {
                     GlassIcon(system: searching ? "xmark" : "magnifyingglass", tint: tone.text)
@@ -440,6 +448,17 @@ private struct VoiceRecorder: View {
     private func finish() { voice.stopRecording(onFinished: onClip); locked = false; drag = .zero }
 }
 
+/// Not a message of anyone: a changed key, something that happened in a group
+private struct NoteRow: View {
+    @EnvironmentObject var mesh: MeshManager
+    let msg: ChatMessage
+    var body: some View {
+        Text(msg.text).font(.footnote).foregroundColor(.quiet).multilineTextAlignment(.center).padding(.horizontal, 16).padding(.vertical, 8)
+            .background(Color.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous)).padding(.horizontal, 24).frame(maxWidth: .infinity)
+            .contextMenu { Button(role: .destructive) { mesh.delete(msg, forBoth: false) } label: { Label("Удалить", systemImage: "trash") } }
+    }
+}
+
 // MARK: - Bubble
 
 struct Bubble: View {
@@ -571,6 +590,19 @@ struct Bubble: View {
                 .buttonStyle(.plain).padding(.horizontal, -7).padding(.top, -3)
                 .accessibilityLabel(here ? "Открыть видео, \(length)" : "Скачать видео")
                 footer.frame(width: 222, alignment: .trailing)
+            } else if msg.kind == "call" {
+                Button { mesh.peerUsername(msg.chatId).map(CallCenter.shared.start) } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: (msg.duration ?? 0) > 0 || msg.isFromMe ? "phone.fill" : "phone.arrow.down.left.fill").font(.system(size: 17))
+                            .foregroundColor(msg.isFromMe ? tone.fill : .white).frame(width: 42, height: 42)
+                            .background(msg.isFromMe ? Color.white : (msg.duration ?? 0) > 0 ? tone.fill : Color(UIColor(hex: 0xB3382F)), in: Circle())
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(msg.text).font(.system(size: 16, weight: .medium)).foregroundColor(main)
+                            HStack(spacing: 8) { if (msg.duration ?? 0) > 0 { Text(length).font(.system(size: 13)).foregroundColor(soft) }; footer }
+                        }
+                    }
+                }
+                .buttonStyle(.plain).accessibilityHint("Перезвонить")
             } else if msg.kind == "file" {
                 Button(action: onOpen) {
                     HStack(spacing: 12) {

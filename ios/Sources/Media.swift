@@ -95,7 +95,7 @@ enum FileBox {
             }
             let req = try request("PUT", "\(info.id)/\(index)")
             try await network {
-                let (data, response) = try await URLSession.shared.upload(for: req, from: sealed)
+                let (data, response) = try await Net.shared.session.upload(for: req, from: sealed)
                 try check(data, response, reading: false)
             }
             progress(Double(index + 1) / Double(total))
@@ -114,7 +114,7 @@ enum FileBox {
             try Task.checkCancellation()
             let req = try request("GET", "\(info.id)/\(index)")
             let sealed: Data = try await network {
-                let (data, response) = try await URLSession.shared.data(for: req)
+                let (data, response) = try await Net.shared.session.data(for: req)
                 try check(data, response, reading: true)
                 return data
             }
@@ -132,7 +132,7 @@ enum FileBox {
     /// Best effort: the server removes old files by itself
     static func delete(_ info: MediaInfo) {
         guard let req = try? request("DELETE", info.id) else { return }
-        URLSession.shared.dataTask(with: req).resume()
+        Net.shared.session.dataTask(with: req).resume()
     }
 }
 

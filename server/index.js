@@ -558,7 +558,7 @@ function publicProfile({ id, access, ...u }, viewer) {
   const verified = roleOf(JWT_SECRET, id, access) === "owner";
   const badges = [...(verified ? ["owner"] : []), ...u.badges];
   return {
-    ...u, ...(viewer && viewer.role && viewer.linked ? { id } : {}), verified, badges, badge: badges.includes(u.badge) ? u.badge : badges[0] || "",
+    ...u, ...(viewer && viewer.role && viewer.linked ? { account_id: id } : {}), verified, badges, badge: badges.includes(u.badge) ? u.badge : badges[0] || "",
     is_online: liveSockets(u.username).length > 0,
     last_seen: Number(u.last_seen || 0)
   };
@@ -984,7 +984,7 @@ const server = http.createServer(async (req, res) => {
       const id = url.pathname.split("/")[3] || "", action = url.pathname.split("/")[4] || "";
       if (url.pathname === "/api/session" && req.method === "GET") {
         const q = await pool.query("SELECT s.id, s.linked, s.link_box AS box, u.public_key AS key FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = $1", [session.sid]);
-        return sendJson(res, 200, q.rows[0] || { id: "", linked: true, box: "", key: "" });
+        return sendJson(res, 200, { ...(q.rows[0] || { id: "", linked: true, box: "", key: "" }), role: session.linked ? session.role : "" });
       }
       // An app updated from 6.x turns its old token into a session and keeps its messages
       if (url.pathname === "/api/session" && req.method === "POST") {

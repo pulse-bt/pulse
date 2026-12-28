@@ -34,6 +34,9 @@ extension MeshManager {
 
     func isMuted(_ username: String) -> Bool { UserDefaults.standard.bool(forKey: "pulse_mute_\(username.lowercased())") }
     func isBlocked(_ username: String) -> Bool { UserDefaults.standard.bool(forKey: "pulse_block_\(username.lowercased())") }
+    var blockedNames: [String] {
+        UserDefaults.standard.dictionaryRepresentation().compactMap { $0.key.hasPrefix("pulse_block_") && $0.value as? Bool == true ? String($0.key.dropFirst(12)) : nil }.sorted()
+    }
     func setMuted(_ value: Bool, _ username: String) {
         UserDefaults.standard.set(value, forKey: "pulse_mute_\(username.lowercased())")
         objectWillChange.send()
@@ -45,6 +48,8 @@ extension MeshManager {
 
     func setupOnlineRelay() {
         onlineRelay.onConnected = { [weak self] in
+            self?.onSignedOn?()
+            self?.countDevices()
             self?.resendUnsent()
             self?.resumeTransfers()
             PushManager.shared.start()
@@ -52,6 +57,8 @@ extension MeshManager {
         onlineRelay.onMessageReceived = { [weak self] id, from, body in self?.receiveOnline(id: id, from: from, body: body) }
         onlineRelay.onDelivered = { [weak self] id in self?.raiseStatus(of: [id], to: .delivered) }
         onlineRelay.onUndelivered = { [weak self] id in self?.markUndelivered(id) }
+        onlineRelay.onLinkRequest = { [weak self] in self?.linkRequest = $0 }
+        Net.shared.onChange = { [weak self] in self?.onlineRelay.reopen() }
         onlineRelay.onTyping = { [weak self] from in
             guard let self = self, !self.isBlocked(from) else { return }
             self.typingUntil[from] = Date().addingTimeInterval(5)
@@ -76,7 +83,9 @@ extension MeshManager {
         onlineRelay.fetchUserProfile(username: username) { [weak self] profile in
             guard let self = self else { return }
             if let profile = profile {
+                let before = self.profiles[username]?.public_key
                 self.profiles[username] = profile
+                if let before = before, !before.isEmpty, let now = profile.public_key, !now.isEmpty, before != now { self.noteNewKey(username) }
                 self.profileLoadedAt[username] = Date()
                 if let key = profile.public_key, !key.isEmpty {
                     _ = self.crypto.deriveSharedKey(peerId: username, remotePublicKeyBase64: key)
@@ -89,6 +98,29 @@ extension MeshManager {
             }
             self.keyWaiters[username] = nil
         }
+    }
+
+    /// A new phone, or somebody else behind the same name: the person should know before writing on
+    private func noteNewKey(_ username: String) {
+        let chatId = Self.onlinePrefix + username
+        guard messagesByChat[chatId]?.isEmpty == false else { return }
+        addNote(chatId, "Ключ шифрования сменился: у собеседника новый телефон или это другой человек. Сравни коды в профиле")
+    }
+
+    func addNote(_ chatId: String, _ text: String, id: String = UUID().uuidString) {
+        var note = ChatMessage(id: id, chatId: chatId, senderId: chatId, senderName: "", text: text, imageData: nil, timestamp: Date(), isFromMe: false, status: .read, ttlSeconds: 0, expiresAt: nil)
+        note.kind = "note"
+        appendMessage(note)
+    }
+
+    /// Written by the caller into both chats
+    func logCall(_ username: String, seconds: Double) {
+        let chatId = openOnlineChat(username: username).id
+        var msg = onlineMessage(chatId, text: seconds > 0 ? "Звонок" : "Звонок без ответа", ttl: .off)
+        msg.kind = "call"
+        msg.duration = seconds
+        appendMessage(msg)
+        transmit(msg)
     }
 
     // MARK: Sending
@@ -166,7 +198,7 @@ extension MeshManager {
                 env = Envelope(k: "voice", d: audio.base64EncodedString(), dur: msg.duration, w: msg.waveform)
             }
             if let kind = msg.kind { // versions 6.0 and 6.1 show the text
-                env = Envelope(k: kind, x: "\(msg.text). Обнови Pulse, чтобы открыть", dur: msg.duration, f: msg.file, th: msg.preview?.base64EncodedString(), s: msg.sticker)
+                env = Envelope(k: kind, x: kind == "call" ? ((msg.duration ?? 0) > 0 ? "Звонок" : "Пропущенный звонок") : "\(msg.text). Обнови Pulse, чтобы открыть", dur: msg.duration, f: msg.file, th: msg.preview?.base64EncodedString(), s: msg.sticker)
             }
             env.r = msg.replyToId
             env.rt = msg.replyText
@@ -277,8 +309,8 @@ extension MeshManager {
             let media = env.d.flatMap { Data(base64Encoded: $0) }
             let ttl = max(0, env.ttl ?? 0)
             let file = env.f.flatMap { $0.isValid ? $0 : nil }
-            let known = env.k == "sticker" ? env.s.map(Sticker.all.indices.contains) == true : ["video", "circle", "file"].contains(env.k) && file != nil
-            let title = known ? ChatMessage.title(env.k, file: file, sticker: env.s) : nil
+            let known = env.k == "call" || env.k == "sticker" ? env.s.map(Sticker.all.indices.contains) == true : ["video", "circle", "file"].contains(env.k) && file != nil
+            let title = env.k == "call" ? ((env.dur ?? 0) > 0 ? "Звонок" : "Пропущенный звонок") : known ? ChatMessage.title(env.k, file: file, sticker: env.s) : nil
             var msg = ChatMessage(
                 id: id, chatId: chatId, senderId: chatId, senderName: profiles[from]?.display_name ?? "@\(from)",
                 text: env.k == "photo" ? "Фото" : env.k == "voice" ? "Голосовое сообщение" : title ?? env.x ?? "Сообщение из новой версии Pulse. Обнови приложение.",
