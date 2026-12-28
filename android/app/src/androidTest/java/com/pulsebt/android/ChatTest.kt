@@ -125,9 +125,6 @@ class ChatTest {
         val trip = main { store.createGroup("Тест", listOf(bot)) }
         main { store.sendText(trip, "Привет всем", 0, null) }
         wait("ответ в группе") { store.messages[trip].orEmpty().any { !it.mine && it.sender == bot && it.text == "Привет всем" } }
-        show(trip)
-        assertTrue("Нет аватарки в группе", screen.wait(Until.hasObject(By.desc(main { store.name(bot) })), 10_000) == true)
-        shot("group-faces")
 
         // Proxies carry the messages too, and nothing goes around a broken one
         fun used(kind: String) = org.json.JSONObject(java.net.URL("http://10.0.2.2:8083").readText()).getInt(kind)
@@ -209,6 +206,8 @@ class ChatTest {
         Thread.sleep(1_000)
         shot("list")
         show(trip)
+        assertTrue("Нет аватарки в группе", screen.wait(Until.hasObject(By.desc(main { store.name(bot) })), 10_000) == true)
+        shot("group-faces")
         Thread.sleep(2_500)
         shot("trip")
         tap("Назад")

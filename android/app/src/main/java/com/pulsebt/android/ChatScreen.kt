@@ -267,7 +267,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                             if (newDay) {
                                 Text(When.day(msg.time), Modifier.align(Alignment.CenterHorizontally).padding(vertical = 14.dp), color = soft.quiet, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             }
-                            Spacer(Modifier.height(if (!newDay && older?.mine != msg.mine) 10.dp else 3.dp))
+                            Spacer(Modifier.height(if (!newDay && !sameAuthor(older, msg)) 10.dp else 3.dp))
                             if (msg.kind == "note") {
                                 NoteRow(msg) { store.delete(user, msg, false) }
                                 return@Column

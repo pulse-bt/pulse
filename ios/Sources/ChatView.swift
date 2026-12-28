@@ -80,7 +80,7 @@ struct ChatView: View {
                         }
                         .modifier(Arrive(msg: msg))
                         .transition(.asymmetric(insertion: .identity, removal: .identity))
-                        .padding(.top, !newDay && previous?.isFromMe != msg.isFromMe ? 10 : 3)
+                        .padding(.top, !newDay && !together(previous, msg) ? 10 : 3)
                         .id(msg.id)
                         }
                     }
