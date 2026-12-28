@@ -1,0 +1,61 @@
+// The bot's phone: answers calls and makes them with a real WebRTC connection. Signals as in Calls.swift and Calls.kt
+const crypto = require("crypto"), http = require("http");
+const { RTCPeerConnection, nonstandard: { RTCAudioSource, RTCAudioSink } } = require("@roamhq/wrtc");
+const stats = { live: 0, heard: 0, camera: 0, last: "" }, dev = "bot-device";
+let now = null;
+
+module.exports = (send) => { // send(user, call, signal)
+  function make(user, call) {
+    const pc = new RTCPeerConnection(), me = { user, call, pc, early: [], ready: false };
+    const source = new RTCAudioSource(), track = source.createTrack();
+    let t = 0;
+    me.timer = setInterval(() => { // a quiet 440 Hz, ten milliseconds at a time
+      const samples = new Int16Array(480).map(() => Math.sin(2 * Math.PI * 440 * t++ / 48000) * 3000);
+      source.onData({ samples, sampleRate: 48000, bitsPerSample: 16, channelCount: 1, numberOfFrames: 480 });
+    }, 10);
+    me.sound = track;
+    pc.onicecandidate = ({ candidate: c }) => c && c.candidate && send(user, call, { t: "ice", dev, sdp: c.candidate, mid: c.sdpMid, idx: c.sdpMLineIndex });
+    pc.ontrack = ({ track }) => { if (track.kind === "audio") { me.sink = new RTCAudioSink(track); me.sink.ondata = () => stats.heard++; } };
+    pc.onconnectionstatechange = () => { console.log("call", pc.connectionState); if (pc.connectionState === "connected") stats.live++; };
+    return (now = me);
+  }
+  const close = () => { if (!now) return; clearInterval(now.timer); now.sink?.stop(); now.sound.stop(); now.pc.close(); now = null; };
+  const flush = async () => { now.ready = true; for (const c of now.early.splice(0)) await now.pc.addIceCandidate(c); };
+
+  http.createServer(async (req, res) => {
+    const [, what, user] = req.url.split("/");
+    if (what === "call") {
+      close();
+      const me = make(user, crypto.randomUUID());
+      me.pc.addTrack(me.sound);
+      const offer = await me.pc.createOffer({ offerToReceiveVideo: true });
+      send(user, me.call, { t: "offer", dev, sdp: offer.sdp, at: Date.now() / 1000 });
+      await me.pc.setLocalDescription(offer);
+    }
+    if (what === "hang" && now) { send(now.user, now.call, { t: "end", dev }); close(); }
+    res.end(JSON.stringify(stats));
+  }).listen(8085);
+
+  return async (user, call, s) => {
+    console.log("call signal", s.t, s.why || "");
+    stats.last = s.t;
+    if (s.t === "offer") {
+      close();
+      const me = make(user, call);
+      send(user, call, { t: "ring", dev });
+      await new Promise((r) => setTimeout(r, 2500));
+      if (now !== me) return;
+      await me.pc.setRemoteDescription({ type: "offer", sdp: s.sdp });
+      me.pc.addTrack(me.sound);
+      const answer = await me.pc.createAnswer();
+      send(user, call, { t: "answer", dev, sdp: answer.sdp });
+      await me.pc.setLocalDescription(answer);
+      return flush();
+    }
+    if (!now || now.call !== call) return;
+    if (s.t === "answer") { send(user, call, { t: "taken", dev: s.dev }); await now.pc.setRemoteDescription({ type: "answer", sdp: s.sdp }); return flush(); }
+    if (s.t === "ice") { const c = { candidate: s.sdp, sdpMid: s.mid, sdpMLineIndex: s.idx }; if (now.ready) await now.pc.addIceCandidate(c); else now.early.push(c); }
+    if (s.t === "cam" && s.on) stats.camera++;
+    if (s.t === "end") close();
+  };
+};

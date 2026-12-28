@@ -111,6 +111,34 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(mesh.isAdmin(room))
         try await shot(GroupView(key: key).environmentObject(mesh).environmentObject(auth), "group")
 
+        // Calls with a real connection: to the bot and from the bot
+        let calls = CallCenter.shared
+        calls.setup(mesh)
+        func bot(_ path: String) async throws -> [String: Any] {
+            let data = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:8085/" + path)!).0
+            return try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        }
+        let screen = CallView().environmentObject(calls).environmentObject(mesh).environmentObject(auth)
+        calls.start("echobot")
+        try await wait("звонит", 20) { calls.stage == .ringing }
+        try await shot(screen, "call-ringing")
+        try await wait("разговор", 40) { calls.stage == .live }
+        let quiet = try await bot("")["heard"] as? Int ?? 0
+        try await shot(screen, "call-live")
+        let heard = try await bot("")["heard"] as? Int ?? 0
+        XCTAssertGreaterThan(heard, quiet + 50, "Бот не слышит телефон")
+        calls.toggleMute()
+        XCTAssertTrue(calls.isMuted)
+        calls.hangUp()
+        try await wait("звонок в чате", 20) { calls.stage == .idle && mesh.messagesByChat[chat]?.contains { $0.isFromMe && $0.kind == "call" && ($0.duration ?? 0) > 0 } == true }
+        _ = try await bot("call/iosuser")
+        try await wait("входящий", 20) { calls.stage == .incoming }
+        try await shot(screen, "call-incoming")
+        calls.answer()
+        try await wait("разговор по входящему", 40) { calls.stage == .live }
+        _ = try await bot("hang")
+        try await wait("бот положил трубку", 20) { calls.stage == .idle }
+
         // Notes stay on the phone
         mesh.sendText("Код от домофона: спросить", in: MeshManager.savedId)
         if let got = back("file") { mesh.forward(got, to: MeshManager.savedId) }

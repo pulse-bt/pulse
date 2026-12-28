@@ -22,9 +22,13 @@ const open = (key, data, aad) => {
   return Buffer.concat([d.update(data.subarray(12, -16)), d.final()]);
 };
 
+async function keyOf(name) {
+  const user = await (await api("GET", "/api/user/" + name)).json();
+  return crypto.createHash("sha256").update(ecdh.computeSecret(Buffer.from(user.public_key, "base64"))).digest();
+}
+
 async function handle(m) {
-  const user = await (await api("GET", "/api/user/" + m.from)).json();
-  const key = crypto.createHash("sha256").update(ecdh.computeSecret(Buffer.from(user.public_key, "base64"))).digest();
+  const key = await keyOf(m.from);
   if (!m.payload.startsWith("E2E2:")) return console.log("old format from", m.from);
   const env = JSON.parse(open(key, Buffer.from(m.payload.slice(5), "base64")));
   console.log("got", env.k, env.x || "", env.f ? env.f.size + " " + env.f.name : "", env.th ? "preview " + env.th.length : "");
@@ -51,8 +55,18 @@ async function handle(m) {
   token = (await (await api("POST", "/api/register", { email: "bot@x.test", password: "secret1", username: "echobot", display_name: "Аня", public_key: pub, device: { name: "Бот", platform: "node" } })).json()).token;
   const ws = new WebSocket("ws://127.0.0.1:8080/ws");
   ws.on("open", () => ws.send(JSON.stringify({ type: "auth", token, ack: 1, fail: 1, proto: 3 })));
+  // Signals have to stay in order, while the keys are asked from the server
+  let out = Promise.resolve(), into = Promise.resolve();
+  const signal = require("./caller")((user, call, s) => {
+    out = out.then(async () => ws.send(JSON.stringify({ type: "call", to: user, call, payload: "E2E2:" + seal(await keyOf(user), Buffer.from(JSON.stringify(s))).toString("base64") })))
+      .catch((e) => console.log("CALL ERROR", e.message));
+  });
   ws.on("message", (raw) => {
     const m = JSON.parse(raw);
+    if (m.type === "call") into = into.then(async () => {
+      const s = JSON.parse(open(await keyOf(m.from), Buffer.from(m.payload.slice(5), "base64")));
+      signal(m.from, m.call, s).catch((e) => console.log("CALL ERROR", e.message)); // not awaited: candidates come while it is ringing
+    }).catch((e) => console.log("CALL ERROR", e.message));
     if (m.type === "auth_ok") console.log("ready");
     if (m.type !== "msg") return;
     ws.send(JSON.stringify({ type: "ack", ids: [m.id] }));

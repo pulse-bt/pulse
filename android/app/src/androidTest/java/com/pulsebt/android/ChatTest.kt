@@ -201,6 +201,40 @@ class ChatTest {
         screen.pressBack()
         Thread.sleep(1_000)
 
+        // Calls with a real connection: to the bot and from the bot
+        fun phone(path: String) = org.json.JSONObject(java.net.URL("http://10.0.2.2:8085/$path").readText())
+        show(bot)
+        Thread.sleep(2_500)
+        tap("Позвонить")
+        wait("звонит", 20) { Calls.stage == Calls.Stage.RINGING }
+        shot("call-ringing")
+        wait("разговор", 40) { Calls.stage == Calls.Stage.LIVE }
+        val quiet = phone("").getInt("heard")
+        Thread.sleep(3_000)
+        shot("call-live")
+        assertTrue("Бот не слышит телефон", phone("").getInt("heard") > quiet + 50)
+        tap("Громкая связь")
+        tap("Выключить микрофон")
+        assertTrue(main { Calls.muted && Calls.loud })
+        tap("Камера")
+        wait("камера", 20) { Calls.cameraOn }
+        Thread.sleep(3_000)
+        shot("call-video")
+        assertEquals(1, phone("").getInt("camera"))
+        tap("Свернуть звонок")
+        Thread.sleep(1_000)
+        shot("call-bar")
+        main { Calls.hangUp() }
+        wait("звонок в чате", 20) { Calls.stage == Calls.Stage.IDLE && store.messages[bot]!!.any { it.mine && it.kind == "call" && it.duration > 0 } }
+        phone("call/androiduser")
+        wait("входящий", 20) { Calls.stage == Calls.Stage.INCOMING }
+        Thread.sleep(1_500)
+        shot("call-incoming")
+        main { Calls.answer() }
+        wait("разговор по входящему", 40) { Calls.stage == Calls.Stage.LIVE }
+        phone("hang")
+        wait("бот положил трубку", 20) { Calls.stage == Calls.Stage.IDLE }
+
         // A deleted message crumbles and takes its file along
         show(bot)
         Thread.sleep(2_500)
