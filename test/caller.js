@@ -1,6 +1,9 @@
 // The bot's phone: answers calls and makes them with a real WebRTC connection. Signals as in Calls.swift and Calls.kt
 const crypto = require("crypto"), http = require("http");
-const { RTCPeerConnection, nonstandard: { RTCAudioSource, RTCAudioSink, RTCVideoSource, RTCVideoSink } } = require("@roamhq/wrtc");
+const { MediaStream, RTCPeerConnection, nonstandard: { RTCAudioSource, RTCAudioSink, RTCVideoSource, RTCVideoSink } } = require("@roamhq/wrtc");
+
+// Both tracks in one stream, as the phones send them: the iPhone finds the picture by it
+const attach = (me) => { const stream = new MediaStream(); for (const track of [me.sound, me.picture]) me.pc.addTrack(track, stream); };
 const stats = { live: 0, heard: 0, camera: 0, last: "", width: 0, height: 0, frames: 0, bytes: 0 }, dev = "bot-device";
 let now = null;
 
@@ -34,7 +37,7 @@ module.exports = (send) => { // send(user, call, signal)
     if (what === "call") {
       close();
       const me = make(user, crypto.randomUUID());
-      me.pc.addTrack(me.sound); me.pc.addTrack(me.picture);
+      attach(me);
       const offer = await me.pc.createOffer();
       send(user, me.call, { t: "offer", dev, sdp: offer.sdp, at: Date.now() / 1000 });
       await me.pc.setLocalDescription(offer);
@@ -61,7 +64,7 @@ module.exports = (send) => { // send(user, call, signal)
       await new Promise((r) => setTimeout(r, 2500));
       if (now !== me) return;
       await me.pc.setRemoteDescription({ type: "offer", sdp: s.sdp });
-      me.pc.addTrack(me.sound); me.pc.addTrack(me.picture);
+      attach(me);
       const answer = await me.pc.createAnswer();
       send(user, call, { t: "answer", dev, sdp: answer.sdp });
       await me.pc.setLocalDescription(answer);
