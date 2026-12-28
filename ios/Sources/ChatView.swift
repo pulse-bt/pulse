@@ -489,7 +489,7 @@ private struct SendIcon: View {
     }
 }
 
-/// Hold to record, slide left to cancel, slide up to lock.
+/// Hold to record. Letting go sends it, on the left deletes it, at the lock leaves it recording. Until then the finger may come back
 private struct VoiceRecorder: View {
     @ObservedObject var voice: VoiceAndNotifyManager
     let tone: PersonTone
@@ -498,7 +498,14 @@ private struct VoiceRecorder: View {
     @State private var locked = false
     @State private var pressed = false
     @State private var started = Date()
-    @State private var hint = false
+    @State private var hint: String?
+    @GestureState private var holding = false
+
+    // The stronger direction wins
+    private var high: CGFloat { -drag.height / 60 }
+    private var far: CGFloat { -drag.width / 90 }
+    private var rise: CGFloat { high >= far ? min(1, max(0, high)) : 0 }
+    private var aside: Bool { far > high && far >= 1 }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -510,9 +517,11 @@ private struct VoiceRecorder: View {
                     Circle().fill(Color.danger).frame(width: 9, height: 9)
                     Text(String(format: "%d:%02d", voice.recordingSeconds / 60, voice.recordingSeconds % 60)).monospacedDigit().foregroundColor(.ink)
                     Spacer()
-                    if !locked {
-                        Text("Влево: отмена, вверх: закрепить").font(.footnote).foregroundColor(.quiet).lineLimit(1).minimumScaleFactor(0.7)
-                            .offset(x: min(0, drag.width * 0.4))
+                    if locked {
+                        Image(systemName: "lock.fill").font(.footnote).foregroundColor(.quiet).accessibilityLabel("Запись закреплена")
+                    } else {
+                        Text(rise >= 1 ? "Отпусти: запись закрепится" : aside ? "Отпусти: запись удалится" : "Влево: отмена, вверх: закрепить")
+                            .font(.footnote).foregroundColor(aside ? .danger : .quiet).lineLimit(1).minimumScaleFactor(0.7)
                     }
                 }
                 .padding(.horizontal, 16).frame(height: 44).glass(Capsule())
@@ -523,45 +532,79 @@ private struct VoiceRecorder: View {
                 SendIcon(tone: tone, system: "mic")
                     .scaleEffect(voice.isRecording ? 1.2 : 1)
                     .animation(.snappy, value: voice.isRecording)
+                    .overlay(alignment: .top) { if voice.isRecording { lock } }
                     .gesture(hold)
                     .accessibilityLabel("Голосовое сообщение")
                     .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { voice.startRecording(); locked = true }
+                    .accessibilityAction { if allowed() { voice.startRecording(); locked = true } }
             }
         }
         .overlay(alignment: .topTrailing) {
-            if hint {
-                Text("Удерживай, чтобы записать").font(.footnote).foregroundColor(.ink).fixedSize()
+            if let hint = hint {
+                Text(hint).font(.footnote).foregroundColor(.ink).fixedSize()
                     .padding(.horizontal, 14).frame(height: 36).glass(Capsule()).offset(y: -46)
             }
         }
         .onChange(of: voice.isRecording) { if !$0 { locked = false; drag = .zero } }
+        .onChange(of: holding) { on in
+            // The system took the finger away, for example for a call: the recording is kept
+            if !on { DispatchQueue.main.async { if pressed { pressed = false; drag = .zero; if voice.isRecording { locked = true } } } }
+        }
+    }
+
+    private var lock: some View {
+        let caught = rise >= 1
+        return VStack(spacing: 10) {
+            Image(systemName: caught ? "lock.fill" : "lock.open").font(.system(size: 17, weight: .medium)).foregroundColor(caught ? .white : .ink)
+            Image(systemName: "chevron.up").font(.system(size: 13, weight: .semibold)).foregroundColor(caught ? .white : .quiet).offset(y: -5 * rise)
+        }
+        .frame(width: 44, height: 76).background(caught ? tone.fill : Color.card, in: Capsule())
+        .offset(y: -88).allowsHitTesting(false).accessibilityHidden(true)
     }
 
     private var hold: some Gesture {
         DragGesture(minimumDistance: 0)
+            .updating($holding) { _, on, _ in on = true }
             .onChanged { value in
                 if !pressed {
                     pressed = true
                     started = Date()
+                    drag = .zero
+                    guard allowed() else { return }
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     voice.startRecording()
                 }
-                guard voice.isRecording, !locked else { return }
+                guard voice.isRecording else { return }
+                let before = rise >= 1 || aside
                 drag = value.translation
-                if drag.height < -60 { UIImpactFeedbackGenerator(style: .heavy).impactOccurred(); locked = true; pressed = false }
-                else if drag.width < -90 { cancel() }
+                if !before, rise >= 1 || aside { UIImpactFeedbackGenerator(style: .heavy).impactOccurred() }
             }
             .onEnded { _ in
-                defer { pressed = false }
-                guard !locked, pressed else { return }
-                if Date().timeIntervalSince(started) < 0.35 {
+                guard pressed else { return }
+                pressed = false
+                if voice.isRecording, rise >= 1 { locked = true; drag = .zero }
+                else if aside { cancel() }
+                else if Date().timeIntervalSince(started) < 0.35 {
                     // isRecording is set a moment later, so cancel after it
                     DispatchQueue.main.async { cancel() }
-                    withAnimation { hint = true }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { withAnimation { hint = false } }
+                    if AVAudioSession.sharedInstance().recordPermission == .granted { say("Удерживай, чтобы записать") }
                 } else if voice.isRecording { finish() }
             }
+    }
+
+    private func allowed() -> Bool {
+        let session = AVAudioSession.sharedInstance()
+        switch session.recordPermission {
+        case .granted: return true
+        case .undetermined: session.requestRecordPermission { ok in DispatchQueue.main.async { say(ok ? "Удерживай, чтобы записать" : "Без микрофона голосовое не записать") } }
+        default: say("Разреши микрофон в настройках iPhone")
+        }
+        return false
+    }
+
+    private func say(_ text: String) {
+        withAnimation { hint = text }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { withAnimation { hint = nil } }
     }
 
     private func cancel() { voice.cancelRecording(); locked = false; drag = .zero }

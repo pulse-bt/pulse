@@ -65,6 +65,9 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -575,13 +578,15 @@ private fun AttachButton(tone: Tone, ttl: TTLOption, onTtl: (TTLOption) -> Unit,
 
 private fun clock(seconds: Int) = "%d:%02d".format(seconds / 60, seconds % 60)
 
-/** Hold to record, slide left to cancel, slide up to lock. */
+/** Hold to record. Letting go sends it, on the left deletes it, at the lock leaves it recording. Until then the finger may come back */
 @Composable
 private fun RowScope.Recorder(voice: Voice, tone: Tone, onClip: (VoiceClip) -> Unit) {
     val soft = LocalSoft.current
     val context = LocalContext.current
     val density = LocalDensity.current
     var locked by remember { mutableStateOf(false) }
+    var rise by remember { mutableFloatStateOf(0f) } // 0..1 on the way to the lock
+    var aside by remember { mutableStateOf(false) } // far enough to the left to delete
     val send by rememberUpdatedState(onClip)
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         Toast.makeText(context, if (ok) "Удерживай микрофон, чтобы записать" else "Без доступа к микрофону голосовое не записать", Toast.LENGTH_SHORT).show()
@@ -592,6 +597,8 @@ private fun RowScope.Recorder(voice: Voice, tone: Tone, onClip: (VoiceClip) -> U
             return false
         }
         locked = false
+        rise = 0f
+        aside = false
         return voice.start()
     }
     fun finish() {
@@ -609,12 +616,26 @@ private fun RowScope.Recorder(voice: Voice, tone: Tone, onClip: (VoiceClip) -> U
             Box(Modifier.size(9.dp).background(soft.danger, CircleShape))
             Text(clock(voice.seconds), fontSize = 16.sp)
             Spacer(Modifier.weight(1f))
-            if (!locked) Text("Влево: отмена, вверх: закрепить", color = soft.quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!locked) Text(
+                if (rise >= 1f) "Отпусти: запись закрепится" else if (aside) "Отпусти: запись удалится" else "Влево: отмена, вверх: закрепить",
+                color = if (aside) soft.danger else soft.quiet, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+            ) else Icon(Icons.Rounded.Lock, "Запись закреплена", Modifier.size(17.dp), tint = soft.quiet)
         }
     }
     if (voice.recording && locked) {
         FilledIcon(Icons.Rounded.ArrowUpward, "Отправить запись", tone, Modifier.clip(CircleShape).clickable { finish() })
-    } else {
+    } else Box {
+        if (voice.recording) {
+            val caught = rise >= 1f
+            Column(
+                Modifier.matchParentSize().wrapContentSize(unbounded = true).offset(y = (-82).dp).size(46.dp, 76.dp)
+                    .background(if (caught) tone.fill else soft.card, CircleShape).padding(vertical = 13.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Icon(if (caught) Icons.Rounded.Lock else Icons.Rounded.LockOpen, null, Modifier.size(21.dp), tint = if (caught) Color.White else soft.ink)
+                Icon(Icons.Rounded.KeyboardArrowUp, null, Modifier.size(20.dp).offset(y = (-6 * rise).dp), tint = if (caught) Color.White else soft.quiet)
+            }
+        }
         FilledIcon(
             Icons.Rounded.Mic, "Голосовое сообщение", tone,
             Modifier.scale(if (voice.recording) 1.2f else 1f)
@@ -632,10 +653,15 @@ private fun RowScope.Recorder(voice: Voice, tone: Tone, onClip: (VoiceClip) -> U
                             val move = change.position - down.position
                             val released = change.changedToUp()
                             change.consume()
-                            if (move.y < -up) { locked = true; break }
-                            if (move.x < -left) { cancel(); break }
+                            // The stronger direction wins
+                            val high = -move.y / up
+                            val far = -move.x / left
+                            rise = if (high >= far) high.coerceIn(0f, 1f) else 0f
+                            aside = far > high && far >= 1f
                             if (released) {
-                                if (change.uptimeMillis - down.uptimeMillis < 350) {
+                                if (rise >= 1f) { locked = true; rise = 0f }
+                                else if (aside) cancel()
+                                else if (change.uptimeMillis - down.uptimeMillis < 350) {
                                     cancel()
                                     Toast.makeText(context, "Удерживай, чтобы записать", Toast.LENGTH_SHORT).show()
                                 } else finish()

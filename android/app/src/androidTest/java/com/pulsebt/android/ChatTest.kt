@@ -184,6 +184,20 @@ class ChatTest {
         assertTrue("${back("circle")!!.duration}", main { back("circle")!!.duration } > 4)
         Thread.sleep(1_500)
         shot("circle-sent")
+        // A voice message: up to the lock and back is not locked and is sent, letting go at the lock keeps it recording
+        val mic = screen.wait(Until.findObject(By.desc("Голосовое сообщение")), 10_000).visibleCenter
+        val lock = android.graphics.Point(mic.x, mic.y - 400)
+        screen.swipe(arrayOf(mic, lock, lock, mic, mic), 60)
+        wait("голосовое назад") { back("voice") != null }
+        assertTrue(screen.findObject(By.desc("Отправить запись")) == null)
+        val voices = main { store.messages[bot]!!.count { it.kind == "voice" } }
+        screen.swipe(arrayOf(mic, lock, lock), 60)
+        assertTrue("Не закрепилось", screen.wait(Until.hasObject(By.desc("Отправить запись")), 5_000) == true)
+        shot("voice-locked")
+        tap("Удалить запись")
+        screen.swipe(arrayOf(mic, android.graphics.Point(mic.x - 500, mic.y), android.graphics.Point(mic.x - 500, mic.y)), 60)
+        Thread.sleep(2_000)
+        assertEquals(voices, main { store.messages[bot]!!.count { it.kind == "voice" } })
         show(ChatStore.SAVED)
         Thread.sleep(2_000)
         shot("saved")
