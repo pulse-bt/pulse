@@ -291,6 +291,7 @@ struct TransferMark: View {
 struct CircleMessage: View {
     @EnvironmentObject var mesh: MeshManager
     let msg: ChatMessage
+    var still: UIImage? = nil
     @State private var player: AVPlayer?
 
     var body: some View {
@@ -298,20 +299,21 @@ struct CircleMessage: View {
         Button(action: tap) {
             ZStack {
                 Circle().fill(Color.card)
-                if let data = msg.preview, let image = AvatarCache.image(data) { Image(uiImage: image).resizable().scaledToFill() }
+                if let still = still { Image(uiImage: still).resizable().scaledToFill() } else if let data = msg.preview, let image = AvatarCache.image(data) { Image(uiImage: image).resizable().scaledToFill() }
                 if let player = player { FilmView(player: player) }
-                if player == nil { TransferMark(part: mesh.transfers[msg.id], icon: local != nil ? "play.fill" : msg.lost == true ? "xmark" : "arrow.down") }
+                if player == nil && still == nil { TransferMark(part: mesh.transfers[msg.id], icon: local != nil ? "play.fill" : msg.lost == true ? "xmark" : "arrow.down") }
             }
             .frame(width: 210, height: 210).clipShape(Circle()).contentShape(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(msg.lost == true ? "Кружок больше не хранится" : player == nil ? "Смотреть кружок" : "Остановить кружок")
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { note in
-            if let item = player?.currentItem, note.object as? AVPlayerItem === item { player = nil }
+            if let item = player?.currentItem, note.object as? AVPlayerItem === item { player = nil; Dust.shared.players[msg.id] = nil }
         }
         .onDisappear {
             player?.pause()
             player = nil
+            Dust.shared.players[msg.id] = nil
         }
     }
 
@@ -319,11 +321,13 @@ struct CircleMessage: View {
         if let playing = player {
             playing.pause()
             player = nil
+            Dust.shared.players[msg.id] = nil
         } else if let url = msg.localFile {
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
             try? AVAudioSession.sharedInstance().setActive(true)
             let next = AVPlayer(url: url)
             player = next
+            Dust.shared.players[msg.id] = next
             next.play()
         } else {
             mesh.download(msg)
@@ -334,6 +338,7 @@ struct CircleMessage: View {
 struct MovieViewer: View {
     @Environment(\.dismiss) private var dismiss
     let url: URL
+    @State private var saved: String?
     @State private var player: AVPlayer?
 
     var body: some View {
@@ -341,6 +346,9 @@ struct MovieViewer: View {
             HStack {
                 Button { dismiss() } label: { GlassIcon(system: "xmark") }.accessibilityLabel("Закрыть")
                 Spacer()
+                if let saved = saved { Text(saved).font(.footnote).foregroundColor(.white) }
+                Spacer()
+                Button { Gallery.save(movie: url) { saved = $0 } } label: { GlassIcon(system: "square.and.arrow.down") }.accessibilityLabel("Сохранить в Фото")
                 ShareLink(item: url) { GlassIcon(system: "square.and.arrow.up") }.accessibilityLabel("Поделиться")
             }
             .buttonStyle(.plain).padding(.horizontal, 14)

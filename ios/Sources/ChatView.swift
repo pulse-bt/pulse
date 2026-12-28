@@ -16,6 +16,9 @@ struct ChatView: View {
     @State private var photo: ChatMessage?
     @State private var movie: ChatMessage?
     @State private var document: URL?
+    @State private var fileCard: ChatMessage?
+    @State private var exporting: ChatMessage?
+    @State private var mentioned: String?
     @State private var picking = false
     @State private var pickingMovie = false
     @State private var pickedMovie: PhotosPickerItem?
@@ -24,7 +27,7 @@ struct ChatView: View {
     @State private var circling = false
     @State private var stickers = false
     @State private var preparing = false
-    @State private var picked: PhotosPickerItem?
+    @State private var picked: [PhotosPickerItem] = []
     @State private var ttl: TTLOption = .off
     @State private var showPerson = false
     @State private var searching = false
@@ -63,10 +66,12 @@ struct ChatView: View {
                             onEdit: { editing = msg; replyTo = nil; text = msg.text; focused = true },
                             onForward: { forwarding = msg },
                             onDelete: { deleting = msg },
-                            onPhoto: { photo = msg },
+                            onPhoto: { focused = false; photo = msg },
                             onOpen: { open(msg) },
                             onQuote: { id in withAnimation { proxy.scrollTo(id, anchor: .center) } }
                         )
+                        .modifier(Arrive(msg: msg))
+                        .transition(.asymmetric(insertion: .identity, removal: .identity))
                         .padding(.top, !newDay && previous?.isFromMe != msg.isFromMe ? 10 : 3)
                         .id(msg.id)
                         }
@@ -74,7 +79,22 @@ struct ChatView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
-                if messages.isEmpty {
+                if !user.isEmpty, mesh.typingUntil[user] != nil {
+                    TypingDrops(tone: tone).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 6)
+                        .transition(Pref.isCalm ? .opacity : .scale(scale: 0.6, anchor: .bottomLeading).combined(with: .opacity))
+                }
+                if messages.isEmpty && !searching && !user.isEmpty {
+                    VStack(spacing: 8) {
+                        Waving()
+                        Text("Здесь пока пусто").font(.title3.weight(.semibold)).foregroundColor(.ink)
+                        Text("Помаши, чтобы начать").foregroundColor(.quiet)
+                        Button { mesh.sendSticker(0, in: chatId, ttl: .off, replyTo: nil) } label: {
+                            Text("Помахать").font(.system(size: 17, weight: .semibold)).foregroundColor(.white).padding(.horizontal, 28).frame(height: 50).background(tone.fill, in: Capsule())
+                        }
+                        .buttonStyle(.plain).padding(.top, 10)
+                    }
+                    .padding(.top, 90)
+                } else if messages.isEmpty {
                     Text(searching ? "Ничего не нашлось" : saved ? "Сохраняй сюда заметки, фото и файлы. Они остаются на этом телефоне" : "Напиши первое сообщение")
                         .multilineTextAlignment(.center).padding(.horizontal, 40)
                         .foregroundColor(.quiet).padding(.top, 180)
@@ -93,6 +113,10 @@ struct ChatView: View {
                 withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { scroll.hold(0.6) }
             }
+            .onChange(of: mesh.typingUntil[user] != nil) { on in
+                if on { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { scroll.settle(animated: true) } }
+            }
+            .animation(.spring(response: 0.35, dampingFraction: 0.75), value: mesh.typingUntil[user] != nil)
             .onChange(of: focused) { on in
                 guard on else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { scroll.settle(animated: true) }
@@ -114,13 +138,15 @@ struct ChatView: View {
                 mesh.saveHistory()
             }
         }
-        .photosPicker(isPresented: $picking, selection: $picked, matching: .images)
-        .onChange(of: picked) { item in
-            guard let item = item else { return }
-            picked = nil
+        .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: 10, selectionBehavior: .ordered, matching: .images)
+        .onChange(of: picked) { items in
+            guard !items.isEmpty else { return }
+            picked = []
             Task {
-                guard let data = try? await item.loadTransferable(type: Data.self) else { return }
-                await MainActor.run { mesh.sendPhoto(data, in: chatId, ttl: ttl) }
+                for item in items { // one after another, so the order stays
+                    guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
+                    await MainActor.run { mesh.sendPhoto(data, in: chatId, ttl: ttl) }
+                }
             }
         }
         .photosPicker(isPresented: $pickingMovie, selection: $pickedMovie, matching: .videos)
@@ -158,12 +184,23 @@ struct ChatView: View {
         }
         .fullScreenCover(item: $movie) { msg in if let url = msg.localFile { MovieViewer(url: url) } }
         .quickLookPreview($document)
+        .sheet(item: $fileCard) { msg in FileSheet(msg: msg, onSave: { later { exporting = msg } }, onOpen: { later { document = msg.localFile } }) }
+        .sheet(item: $exporting) { msg in if let url = msg.localFile { ExportPicker(url: url).ignoresSafeArea() } }
+        .sheet(isPresented: Binding(get: { mentioned != nil }, set: { if !$0 { mentioned = nil } })) {
+            if let name = mentioned { PersonView(username: name, onSearch: { mentioned = nil }) { mentioned = nil; _ = mesh.openOnlineChat(username: name) } }
+        }
+        .environment(\.openURL, OpenURLAction { url in
+            guard url.scheme == "pulse-user" else { return .systemAction }
+            let name = String(url.absoluteString.dropFirst("pulse-user:".count))
+            if name != mesh.myUsername { focused = false; mentioned = name }
+            return .handled
+        })
         .alert(mesh.notice ?? "", isPresented: Binding(get: { mesh.notice != nil }, set: { if !$0 { mesh.notice = nil } })) { Button("Понятно") {} }
         .sheet(isPresented: $showPerson) {
             PersonView(username: user, onSearch: { showPerson = false; searching = true }) { showPerson = false }
         }
         .sheet(item: $forwarding) { ForwardSheet(msg: $0) }
-        .fullScreenCover(item: $photo) { PhotoViewer(data: $0.imageData ?? Data()) }
+        .overlay { if let msg = photo { PhotoViewer(id: msg.id, data: msg.imageData ?? Data()) { photo = nil }.id(msg.id) } }
         .confirmationDialog("Удалить сообщение?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
             if let msg = deleting {
                 if msg.isFromMe && !user.isEmpty {
@@ -301,7 +338,7 @@ struct ChatView: View {
                             mesh.sendSticker(index, in: chatId, ttl: ttl, replyTo: replyTo)
                             replyTo = nil
                             withAnimation(.snappy) { stickers = false }
-                        } label: { StickerView(index: index).frame(maxWidth: 96) }
+                        } label: { StickerView(index: index, alive: true).frame(maxWidth: 96) }
                             .buttonStyle(.plain)
                     }
                 }
@@ -338,8 +375,11 @@ struct ChatView: View {
     private func open(_ msg: ChatMessage) {
         guard let url = msg.localFile else { return mesh.download(msg) }
         focused = false
-        if msg.kind == "video" { movie = msg } else { document = url }
+        _ = url
+        if msg.kind == "video" { movie = msg } else { fileCard = msg }
     }
+    /// The next window opens only after the last one is gone
+    private func later(_ run: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: run) }
 
     private func typing() {
         guard focused, canSend, !user.isEmpty, Date().timeIntervalSince(lastTyping) > 3 else { return }
@@ -473,7 +513,11 @@ struct Bubble: View {
     let onPhoto: () -> Void
     let onOpen: () -> Void
     let onQuote: (String) -> Void
+    var still: UIImage? = nil // a picture of this message is being taken, with this frame of the video
+    @Environment(\.colorScheme) private var scheme
     @State private var pull: CGFloat = 0
+    @State private var burst: Date?
+    @State private var arrived = false
 
     private var main: Color { msg.isFromMe ? .white : .ink }
     private var soft: Color { msg.isFromMe && !bare ? .white.opacity(0.85) : .quiet }
@@ -485,9 +529,10 @@ struct Bubble: View {
         HStack(spacing: 0) {
             if msg.isFromMe { Spacer(minLength: 56) }
             VStack(alignment: msg.isFromMe ? .trailing : .leading, spacing: 4) {
-                content
-                    .padding(.horizontal, bare ? 2 : 13).padding(.vertical, bare ? 2 : 9)
-                    .background(bare ? Color.clear : msg.isFromMe ? tone.fill : Color.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                bubble
+                    .background { Spot(id: msg.id, picture: picture) }
+                    .onTapGesture(count: 2) { if online { love() } }
+                    .overlay(alignment: .bottomTrailing) { if burst != nil { HeartBurst().offset(x: 30, y: 46) } }
                     .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 20, style: .continuous))
                     .contextMenu { menu }
                 if let reactions = msg.reactions {
@@ -534,6 +579,35 @@ struct Bubble: View {
         )
     }
 
+    private var bubble: some View {
+        content
+            .padding(.horizontal, bare ? 2 : 13).padding(.vertical, bare ? 2 : 9)
+            .background(bare ? Color.clear : msg.isFromMe ? tone.fill : Color.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    /// Only this message on a transparent ground, so the dust has its exact shape
+    @MainActor private func picture() -> UIImage? {
+        guard let size = Dust.shared.frame(msg.id)?.size else { return nil }
+        var copy = self
+        copy.still = Dust.shared.frameNow(msg.id) ?? UIImage()
+        if msg.kind == "circle", Dust.shared.players[msg.id] == nil { copy.still = msg.preview.flatMap(UIImage.init(data:)) ?? UIImage() }
+        let renderer = ImageRenderer(content: copy.bubble.frame(width: size.width, height: size.height)
+            .environmentObject(mesh).environment(\.colorScheme, scheme))
+        renderer.scale = 2
+        return renderer.uiImage
+    }
+
+    private func love() {
+        let adds = msg.reactions?["me"] != "❤️"
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.55)) { mesh.react("❤️", to: msg) }
+        guard adds else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        guard !Pref.isCalm else { return }
+        let now = Date()
+        burst = now
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { if burst == now { burst = nil } }
+    }
+
     @ViewBuilder private var content: some View {
         VStack(alignment: .leading, spacing: 6) {
             if isGroup && !msg.isFromMe {
@@ -556,15 +630,15 @@ struct Bubble: View {
                         .frame(width: 236, height: min(300, max(120, 236 * image.size.height / max(1, image.size.width))))
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
-                .buttonStyle(.plain).padding(.horizontal, -7).padding(.top, -3).accessibilityLabel("Открыть фото")
+                .buttonStyle(.plain).background { Spot(id: "photo-" + msg.id) }.padding(.horizontal, -7).padding(.top, -3).accessibilityLabel("Открыть фото")
                 footer.frame(maxWidth: .infinity, alignment: .trailing).frame(width: 222)
             } else if let audio = msg.audioData {
                 voice(audio)
             } else if msg.kind == "sticker" {
-                StickerView(index: msg.sticker ?? -1).frame(width: 132, height: 132)
+                StickerView(index: msg.sticker ?? -1, alive: still == nil).frame(width: 132, height: 132)
                 footer.frame(width: 132, alignment: .trailing)
             } else if msg.kind == "circle" {
-                CircleMessage(msg: msg)
+                CircleMessage(msg: msg, still: still)
                 HStack {
                     Text(msg.lost == true ? "Больше не хранится" : length).font(.system(size: 12)).foregroundColor(.quiet)
                     Spacer()
@@ -606,9 +680,22 @@ struct Bubble: View {
             } else if msg.kind == "file" {
                 Button(action: onOpen) {
                     HStack(spacing: 12) {
-                        Image(systemName: here || msg.lost == true || mesh.transfers[msg.id] != nil ? "doc.fill" : "arrow.down").font(.system(size: 17))
-                            .foregroundColor(msg.isFromMe ? tone.fill : .white).frame(width: 42, height: 42)
-                            .background(msg.isFromMe ? Color.white : tone.fill, in: Circle())
+                        ZStack {
+                            Circle().fill(msg.isFromMe ? Color.white : tone.fill)
+                            Image(systemName: here || msg.lost == true ? "doc.fill" : mesh.transfers[msg.id] != nil ? "xmark" : "arrow.down").font(.system(size: 17))
+                                .foregroundColor(msg.isFromMe ? tone.fill : .white)
+                            if let part = mesh.transfers[msg.id] {
+                                Circle().trim(from: 0, to: max(0.04, part)).stroke(msg.isFromMe ? tone.fill : .white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                                    .rotationEffect(.degrees(-90)).padding(3).animation(.linear(duration: 0.2), value: part)
+                            }
+                            if arrived { DoneMark() }
+                        }
+                        .frame(width: 42, height: 42)
+                        .onChange(of: here) { now in
+                            guard now, !msg.isFromMe else { return }
+                            arrived = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { arrived = false }
+                        }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(msg.text).font(.system(size: 16, weight: .medium)).foregroundColor(main).lineLimit(2).truncationMode(.middle)
                             Text(transferText ?? msg.file?.sizeText ?? "").font(.system(size: 13)).monospacedDigit().foregroundColor(soft)
@@ -620,10 +707,10 @@ struct Bubble: View {
                 footer.frame(maxWidth: .infinity, alignment: .trailing).frame(maxWidth: 230)
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .lastTextBaseline, spacing: 10) { Text(msg.text).lineLimit(1); footer }
-                    VStack(alignment: .trailing, spacing: 2) { Text(msg.text).frame(maxWidth: .infinity, alignment: .leading); footer }
+                    HStack(alignment: .lastTextBaseline, spacing: 10) { Text(Links.text(msg.text)).lineLimit(1); footer }
+                    VStack(alignment: .trailing, spacing: 2) { Text(Links.text(msg.text)).frame(maxWidth: .infinity, alignment: .leading); footer }
                 }
-                .font(.system(size: 16)).foregroundColor(main)
+                .font(.system(size: 16)).foregroundColor(main).tint(msg.isFromMe ? .white : tone.text)
             }
         }
     }
@@ -672,6 +759,13 @@ struct Bubble: View {
                     }
                 }
                 .frame(width: 158)
+                if playing {
+                    Button { mesh.voiceAndNotify.nextSpeed() } label: {
+                        Text(mesh.voiceAndNotify.speed == 1.5 ? "1,5×" : "\(Int(mesh.voiceAndNotify.speed))×").font(.system(size: 13, weight: .semibold)).foregroundColor(main)
+                            .frame(width: 40, height: 40).background(main.opacity(0.14), in: Circle())
+                    }
+                    .accessibilityLabel("Скорость голосового")
+                }
             }
         }
         .buttonStyle(.plain)
@@ -726,42 +820,81 @@ struct ForwardSheet: View {
     }
 }
 
+/// Grows out of the photo in the chat and goes back into it when pulled down
 struct PhotoViewer: View {
-    @Environment(\.dismiss) private var dismiss
+    let id: String
     let data: Data
+    let onClose: () -> Void
+    @State private var open = false
     @State private var zoom: CGFloat = 1
     @State private var baseZoom: CGFloat = 1
     @State private var shift: CGSize = .zero
     @State private var baseShift: CGSize = .zero
+    @State private var said: String?
+
+    private var fade: Double { open ? max(0.25, 1 - (zoom > 1 ? 0 : Double(abs(shift.height)) / 400)) : 0 }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            Color.black.ignoresSafeArea()
-            if let image = UIImage(data: data) {
-                Image(uiImage: image).resizable().scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .scaleEffect(zoom).offset(shift)
-                    .gesture(
-                        MagnificationGesture()
-                            .onChanged { zoom = min(5, max(1, baseZoom * $0)) }
-                            .onEnded { _ in baseZoom = zoom; if zoom == 1 { reset() } }
-                            .simultaneously(with: DragGesture()
-                                .onChanged { v in shift = CGSize(width: zoom > 1 ? baseShift.width + v.translation.width : 0, height: baseShift.height + v.translation.height) }
-                                .onEnded { v in
-                                    if zoom > 1 { baseShift = shift } else if abs(v.translation.height) > 120 { dismiss() } else { reset() }
-                                })
-                    )
-                    .onTapGesture(count: 2) { if zoom > 1 { reset() } else { withAnimation(.snappy) { zoom = 2.5; baseZoom = 2.5 } } }
-                    .accessibilityLabel("Фото")
-                HStack {
-                    Button { dismiss() } label: { GlassIcon(system: "xmark") }.accessibilityLabel("Закрыть")
-                    Spacer()
-                    ShareLink(item: Image(uiImage: image), preview: SharePreview("Фото", image: Image(uiImage: image))) { GlassIcon(system: "square.and.arrow.up") }
-                        .accessibilityLabel("Поделиться")
+        GeometryReader { space in
+            let whole = space.frame(in: .global)
+            let start = Dust.shared.frame("photo-" + id).map { $0.offsetBy(dx: -whole.minX, dy: -whole.minY) }
+            ZStack {
+                Color.black.opacity(fade)
+                if let image = AvatarCache.image(data) {
+                    let full = fit(image.size, whole.size)
+                    let now = open ? full : start ?? full.insetBy(dx: full.width * 0.1, dy: full.height * 0.1)
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .frame(width: now.width, height: now.height)
+                        .clipShape(RoundedRectangle(cornerRadius: open ? 0 : 14, style: .continuous))
+                        .scaleEffect(zoom).offset(shift)
+                        .position(x: now.midX, y: now.midY)
+                        .opacity(open || start != nil ? 1 : 0)
+                        .accessibilityLabel("Фото")
+                    VStack {
+                        HStack {
+                            Button(action: close) { GlassIcon(system: "xmark") }.accessibilityLabel("Закрыть")
+                            Spacer()
+                            if let said = said { Text(said).font(.footnote).foregroundColor(.white) }
+                            Spacer()
+                            Button { Gallery.save(image) { said = $0 } } label: { GlassIcon(system: "square.and.arrow.down") }.accessibilityLabel("Сохранить в Фото")
+                            ShareLink(item: Image(uiImage: image), preview: SharePreview("Фото", image: Image(uiImage: image))) { GlassIcon(system: "square.and.arrow.up") }
+                                .accessibilityLabel("Поделиться")
+                        }
+                        Spacer()
+                    }
+                    .buttonStyle(.plain).padding(.horizontal, 14).padding(.top, 60).environment(\.colorScheme, .dark)
+                    .opacity(open && shift == .zero || zoom > 1 ? 1 : 0)
                 }
-                .buttonStyle(.plain).padding(.horizontal, 14).environment(\.colorScheme, .dark)
             }
+            .contentShape(Rectangle())
+            .gesture(
+                MagnificationGesture()
+                    .onChanged { zoom = min(5, max(1, baseZoom * $0)) }
+                    .onEnded { _ in baseZoom = zoom; if zoom == 1 { reset() } }
+                    .simultaneously(with: DragGesture()
+                        .onChanged { v in shift = CGSize(width: zoom > 1 ? baseShift.width + v.translation.width : v.translation.width * 0.4, height: baseShift.height + v.translation.height) }
+                        .onEnded { v in
+                            if zoom > 1 { baseShift = shift } else if abs(v.translation.height) > 90 || abs(v.predictedEndTranslation.height) > 300 { close() } else { reset() }
+                        })
+            )
+            .onTapGesture(count: 2) { if zoom > 1 { reset() } else { withAnimation(.snappy) { zoom = 2.5; baseZoom = 2.5 } } }
         }
+        .ignoresSafeArea()
+        .onAppear { withAnimation(Pref.isCalm ? nil : .spring(response: 0.38, dampingFraction: 0.84)) { open = true } }
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape, close)
+    }
+
+    private func fit(_ size: CGSize, _ space: CGSize) -> CGRect {
+        let scale = min(space.width / max(1, size.width), space.height / max(1, size.height))
+        let w = size.width * scale, h = size.height * scale
+        return CGRect(x: (space.width - w) / 2, y: (space.height - h) / 2, width: w, height: h)
+    }
+
+    private func close() {
+        guard open else { return }
+        withAnimation(Pref.isCalm ? nil : .spring(response: 0.32, dampingFraction: 0.9)) { open = false; zoom = 1; shift = .zero }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (Pref.isCalm ? 0 : 0.3), execute: onClose)
     }
 
     private func reset() { withAnimation(.snappy) { zoom = 1; baseZoom = 1; shift = .zero; baseShift = .zero } }

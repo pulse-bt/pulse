@@ -24,19 +24,48 @@ struct Sticker {
 
 struct StickerView: View {
     let index: Int
+    var alive = false
     private static let ink = Color(UIColor(hex: 0x242226))
 
     var body: some View {
         if Sticker.all.indices.contains(index) {
             let sticker = Sticker.all[index]
-            Canvas { context, size in
+            if alive && !Pref.isCalm {
+                TimelineView(.animation(minimumInterval: 1 / 30)) { time in picture(sticker, time.date.timeIntervalSinceReferenceDate) }
+            } else { picture(sticker, nil) }
+        }
+    }
+
+    /// Every sticker moves in its own way
+    private func picture(_ sticker: Sticker, _ time: Double?) -> some View {
+        func beat(_ seconds: Double) -> Double { ((time ?? 0) / seconds).truncatingRemainder(dividingBy: 1) }
+        func swing(_ seconds: Double) -> Double { time == nil ? 0 : sin(beat(seconds) * 2 * .pi) }
+        return Canvas { context, size in
+                var context = context
                 context.scaleBy(x: size.width / 100, y: size.height / 100)
+                func scale(_ x: Double, _ y: Double) { // from the feet
+                    context.translateBy(x: 50, y: 90); context.scaleBy(x: x, y: y); context.translateBy(x: -50, y: -90)
+                }
+                switch index {
+                case 0: Waving.turn(&context, swing(1.6) * 4, 50, 90)
+                case 1: let push = time == nil ? 0 : max(0, sin(beat(1.1) * 4 * .pi)) * (beat(1.1) < 0.5 ? 0.06 : 0); scale(1 + push, 1 + push)
+                case 2: context.translateBy(x: 0, y: -abs(swing(0.7)) * 4); Waving.turn(&context, swing(0.35) * 2, 50, 60)
+                case 3: scale(1 + swing(3.4) * 0.012, 1 + swing(3.4) * 0.03)
+                case 4: let jump = beat(2.2) < 0.18 && time != nil ? sin(beat(2.2) / 0.18 * .pi) : 0; scale(1 - jump * 0.05, 1 + jump * 0.08)
+                default: Waving.turn(&context, swing(3) * 2, 50, 90)
+                }
                 let body = SVGPath.parse(Sticker.shape)
                 context.fill(body, with: .color(Color(UIColor(hex: sticker.color))))
                 context.stroke(body, with: .color(.white), lineWidth: 5)
                 var parts = sticker.lines.map { (SVGPath.parse($0.0), $0.1) }
                 parts += sticker.ovals.map { (Path(ellipseIn: CGRect(x: $0.0 - $0.2, y: $0.1 - $0.3, width: $0.2 * 2, height: $0.3 * 2)), $0.4) }
-                for (path, fill) in parts {
+                for (number, (path, fill)) in parts.enumerated() {
+                    var context = context
+                    if number == 1, time != nil {
+                        if index == 0 { Waving.turn(&context, swing(0.8) * 14, 84, 40) } // the hand
+                        if index == 3 { context.translateBy(x: swing(3.4) * 2, y: -beat(3.4) * 8); context.opacity = 1 - pow(beat(3.4), 3) } // zzz
+                        if index == 5 { context.translateBy(x: 0, y: pow(beat(1.8), 2) * 16); context.opacity = 1 - pow(beat(1.8), 4) } // the tear
+                    }
                     if fill != .none { context.fill(path, with: .color(fill == .white ? .white : Self.ink)) }
                     context.stroke(path, with: .color(Self.ink), style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
                 }
@@ -44,7 +73,6 @@ struct StickerView: View {
             .aspectRatio(1, contentMode: .fit)
             .accessibilityElement()
             .accessibilityLabel("Стикер «\(sticker.name)»")
-        }
     }
 }
 

@@ -12,6 +12,7 @@ final class VoiceAndNotifyManager: NSObject, ObservableObject, AVAudioPlayerDele
     @Published var isRecording = false
     @Published var recordingSeconds: Int = 0
     @Published var playingMessageId: String?
+    @Published var speed = max(1, UserDefaults.standard.double(forKey: "pulse_voice_speed"))
 
     private var recorder: AVAudioRecorder?
     private var player: AVAudioPlayer?
@@ -109,6 +110,13 @@ final class VoiceAndNotifyManager: NSObject, ObservableObject, AVAudioPlayerDele
         }
     }
 
+    /// 1, 1.5, 2 and back. Stays for the next messages
+    func nextSpeed() {
+        speed = speed == 1 ? 1.5 : speed == 1.5 ? 2 : 1
+        UserDefaults.standard.set(speed, forKey: "pulse_voice_speed")
+        player?.rate = Float(speed)
+    }
+
     func stopPlaying() {
         player?.stop()
         playingMessageId = nil
@@ -126,6 +134,8 @@ final class VoiceAndNotifyManager: NSObject, ObservableObject, AVAudioPlayerDele
             try session.setActive(true)
             player = try AVAudioPlayer(data: data)
             player?.delegate = self
+            player?.enableRate = true
+            player?.rate = Float(speed)
             player?.play()
             playingMessageId = messageId
         } catch {

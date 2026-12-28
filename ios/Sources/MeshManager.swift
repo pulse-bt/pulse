@@ -393,7 +393,8 @@ final class MeshManager: NSObject, ObservableObject {
                 return true
             }
             if filtered.count != list.count {
-                messagesByChat[chatId] = filtered
+                let dusty = list.filter { !filtered.contains($0) }.map { Dust.crumble($0.id) }.contains(true)
+                withAnimation(dusty ? .spring(response: 0.42, dampingFraction: 0.86).delay(0.25) : nil) { messagesByChat[chatId] = filtered }
                 forget(list.filter { !filtered.contains($0) })
                 refreshPreview(chatId)
                 saveHistory()

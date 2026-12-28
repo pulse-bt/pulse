@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import UIKit
 
 /// What travels inside an end-to-end encrypted "E2E2:" payload. Shared with Android.
@@ -424,8 +425,11 @@ extension MeshManager {
     func change(_ id: String, in chatId: String, _ edit: (inout ChatMessage) -> Void) { update(id, in: chatId, fromMe: nil, edit) }
 
     private func remove(_ id: String, in chatId: String, fromMe: Bool?) {
-        forget((messagesByChat[chatId] ?? []).filter { $0.id == id && (fromMe == nil || $0.isFromMe == fromMe) })
-        messagesByChat[chatId]?.removeAll { $0.id == id && (fromMe == nil || $0.isFromMe == fromMe) }
+        let old = (messagesByChat[chatId] ?? []).filter { $0.id == id && (fromMe == nil || $0.isFromMe == fromMe) }
+        guard !old.isEmpty else { return }
+        let gone = { self.messagesByChat[chatId]?.removeAll { $0.id == id && (fromMe == nil || $0.isFromMe == fromMe) } }
+        if Dust.crumble(id) { withAnimation(.spring(response: 0.42, dampingFraction: 0.86).delay(0.25)) { _ = gone() } } else { _ = gone() }
+        forget(old)
         refreshPreview(chatId)
         saveHistory()
     }
