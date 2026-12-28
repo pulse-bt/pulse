@@ -33,10 +33,6 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,7 +47,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -182,12 +177,12 @@ class MainActivity : ComponentActivity() {
                     }
                     CompositionLocalProvider(LocalHaze provides haze) {
                         Row(
-                            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 10.dp).glass(CircleShape).padding(5.dp),
+                            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 10.dp).glass(CircleShape).padding(6.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            TabButton("Чаты", Icons.Outlined.ChatBubbleOutline, tab == 0) { tab = 0 }
-                            TabButton("Профиль", Icons.Outlined.Person, tab == 1) { tab = 1 }
-                            TabButton("Настройки", Icons.Outlined.Settings, tab == 2) { proxy = false; tab = 2 }
+                            TabButton("Чаты", "chats", tab == 0) { tab = 0 }
+                            TabButton("Профиль", "profile", tab == 1) { tab = 1 }
+                            TabButton("Настройки", "settings", tab == 2) { proxy = false; tab = 2 }
                         }
                     }
                 }
@@ -197,15 +192,16 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun TabButton(title: String, icon: ImageVector, selected: Boolean, onClick: () -> Unit) {
+    private fun TabButton(title: String, icon: String, selected: Boolean, onClick: () -> Unit) {
         val soft = LocalSoft.current
         val color = if (selected) soft.brand else soft.quiet
+        var turn by remember { mutableIntStateOf(0) }
         Row(
             Modifier.clip(CircleShape).background(if (selected) soft.brand.copy(alpha = 0.12f) else Color.Transparent)
-                .clickable(onClick = onClick).height(46.dp).padding(horizontal = 14.dp),
+                .clickable { if (!selected) turn++; onClick() }.height(46.dp).padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(icon, null, Modifier.size(20.dp), tint = color)
+            Playing(icon, turn, null, color)
             Text(title, color = color, fontSize = 15.sp, fontWeight = FontWeight.Medium)
         }
     }

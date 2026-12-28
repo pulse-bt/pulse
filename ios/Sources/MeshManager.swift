@@ -226,6 +226,7 @@ final class MeshManager: NSObject, ObservableObject {
         saveQueue.sync {}
         try? FileManager.default.removeItem(at: file)
         try? FileManager.default.removeItem(at: stickers)
+        Walls.shared.erase()
     }
 
     func renameAccount(to username: String) {
@@ -290,7 +291,7 @@ final class MeshManager: NSObject, ObservableObject {
             }
             if filtered.count != list.count {
                 let dusty = list.filter { !filtered.contains($0) }.map { Dust.crumble($0.id) }.contains(true)
-                withAnimation(dusty ? .spring(response: 0.42, dampingFraction: 0.86).delay(0.25) : nil) { messagesByChat[chatId] = filtered }
+                withAnimation(dusty ? .soft(0.42).delay(0.25) : nil) { messagesByChat[chatId] = filtered }
                 forget(list.filter { !filtered.contains($0) })
                 refreshPreview(chatId)
                 saveHistory()
@@ -375,9 +376,11 @@ final class MeshManager: NSObject, ObservableObject {
         return resized?.jpegData(compressionQuality: quality) ?? data
     }
 
-    func sendPhoto(_ imageData: Data, in chatId: String, ttl: TTLOption? = nil) {
+    func sendPhoto(_ imageData: Data, in chatId: String, ttl: TTLOption? = nil, replyTo: ChatMessage? = nil) {
         let compressed = compressImage(imageData)
-        let msg = onlineMessage(chatId, text: "Фото", image: compressed, ttl: ttl)
+        var msg = onlineMessage(chatId, text: "Фото", image: compressed, ttl: ttl)
+        msg.replyToId = replyTo?.id
+        msg.replyText = replyTo.map { String($0.text.prefix(120)) }
         appendMessage(msg)
         transmit(msg)
     }

@@ -239,6 +239,7 @@ class ChatStore(
         val stickers = stickerFolder()
         messages.values.flatten().forEach(::forget)
         signOut()
+        Walls.erase(app)
         io.execute { history.delete(); stickers.deleteRecursively() }
     }
 
@@ -544,6 +545,7 @@ class ChatStore(
                 if (item.envelope.str("to") == old) item.envelope.put("to", new)
                 OutboxItem(item.id, if (item.to == old) new else item.to, item.envelope, if (item.chat == old) new else item.chat)
             }
+            Walls.move(app, old, new)
             if (isMuted(old)) { setMuted(old, false); setMuted(new, true) }
             if (isBlocked(old)) { setBlocked(old, false); setBlocked(new, true) }
             rooms.filter { isGroup(it.user) }.forEach { memberRenamed(old, new, it.user) }
@@ -578,8 +580,8 @@ class ChatStore(
         if (clean.isNotEmpty()) add(user, outgoing("text", clean, ttl, replyTo))
     }
 
-    fun sendPhoto(user: String, jpeg: ByteArray, ttl: Int) {
-        val msg = outgoing("photo", "Фото", ttl, null)
+    fun sendPhoto(user: String, jpeg: ByteArray, ttl: Int, replyTo: OnlineMessage? = null) {
+        val msg = outgoing("photo", "Фото", ttl, replyTo)
         storeMedia(msg.id, jpeg) { add(user, msg) }
     }
 
@@ -1114,7 +1116,7 @@ class ChatStore(
                             env != null -> accept(id, from, env, length)
                             // The person may have a new key (new phone or reinstall): load it once more
                             !last && plain == null -> attempt(true)
-                            plain == null -> accept(id, from, JSONObject().put("k", "text").put("x", "🔒 Не удалось расшифровать сообщение"), 0.0)
+                            plain == null -> accept(id, from, JSONObject().put("k", "text").put("x", "Не удалось расшифровать сообщение"), 0.0)
                             else -> accept(id, from, JSONObject().put("k", "text").put("x", NEW_VERSION), 0.0)
                         }
                     }
@@ -1169,7 +1171,7 @@ class ChatStore(
             "read" -> if (own) editRoom(key) { it.copy(unread = 0) } else raise(env.texts("ids"), Status.READ, key)
             "edit" -> env.str("x")?.let { text -> written()?.let { m -> change(m.id, key, null) { it.copy(text = text, edited = true) } } }
             "del" -> if (written() != null || ref != null && (own || group && from in room!!.admins)) remove(ref!!, key, null)
-            "react" -> change(ref, key, null) { it.copy(reactions = merged(it.reactions, who, env.str("x"))) }
+            "react" -> { env.str("x")?.let { if (ref != null) Reacted.now(ref, who, it) }; change(ref, key, null) { it.copy(reactions = merged(it.reactions, who, env.str("x"))) } }
             "vote" -> change(ref, key, null) { it.copy(votes = env.optInt("s", -1).let { s -> if (s in it.options.indices) it.votes + (who to s) else it.votes - who }) }
             "pin" -> editRoom(key) { it.copy(pinnedId = ref) }
             "group" -> if (group) applyGroup(env, key, from, own)
@@ -1288,6 +1290,7 @@ class ChatStore(
 
     fun react(user: String, msg: OnlineMessage, emoji: String) {
         val next = if (msg.reactions["me"] == emoji) "" else emoji
+        Reacted.now(msg.id, "me", next)
         change(msg.id, user, null) { it.copy(reactions = merged(it.reactions, "me", next)) }
         control(user, JSONObject().put("k", "react").put("x", next).put("r", msg.id))
     }

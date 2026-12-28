@@ -28,6 +28,7 @@ struct SettingsView: View {
     @State private var confirmRestore = false
     @State private var warnBackground = false
     @State private var deleting = false
+    @State private var walls = false
 
     var body: some View {
         ScrollView {
@@ -36,11 +37,11 @@ struct SettingsView: View {
                 if auth.isAuthenticated {
                     section("Звонки")
                     CardGroup {
-                        SwitchRow("Принимать звонки", "phone", $calls)
+                        SwitchRow("Принимать звонки", "phone", $calls, film: "call")
                         if calls {
                             SwitchRow("Ждать звонки в фоне", "moon.zzz", Binding(get: { background }, set: { if $0 { warnBackground = true } else { background = false; CallKeeper.shared.refresh() } }), background ? "Включено. Тратит батарею" : "Выключено")
                             if background { SwitchRow("Выключать при низком заряде", "battery.25", $lowBattery, "Когда останется меньше 20%") }
-                            SwitchRow("Скрывать мой IP", "eye.slash", $hideIP, "Звонок пойдёт через сервер Pulse")
+                            SwitchRow("Скрывать мой IP", "eye.slash", $hideIP, "Звонок пойдёт через сервер Pulse", film: "eye", struck: true)
                             ChoiceRow("Кто может звонить", "person.2", $who, [("all", "Все"), ("chats", "Мои чаты"), ("nobody", "Никто")])
                         }
                     }
@@ -52,11 +53,12 @@ struct SettingsView: View {
                 section("Вид")
                 CardGroup {
                     ChoiceRow("Тема", "circle.lefthalf.filled", $theme, [("system", "Системная"), ("light", "Светлая"), ("dark", "Тёмная")])
+                    Button { walls = true } label: { LinkRow("Фон чатов", "photo.on.rectangle") }
                     SwitchRow("Меньше движения", "wind", $calm, "Анимации почти выключатся")
                 }
                 section("Уведомления")
                 CardGroup {
-                    SwitchRow("Звук", "bell", $mesh.soundEnabled)
+                    SwitchRow("Звук", "bell", $mesh.soundEnabled, film: "bell")
                     SwitchRow("Вибрация", "iphone.radiowaves.left.and.right", $mesh.hapticsEnabled)
                 }
                 section("Безопасность")
@@ -97,6 +99,7 @@ struct SettingsView: View {
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $warnBackground) { BackgroundCallsSheet { background = true; CallKeeper.shared.refresh() } }
         .sheet(isPresented: $deleting) { DeleteAccountSheet() }
+        .sheet(isPresented: $walls) { WallSheet(chat: nil, tone: mesh.myTone) }
         .confirmationDialog(auth.isAuthenticated ? "Выйти из аккаунта? Чаты останутся на телефоне и откроются, когда ты войдёшь снова." : "Перейти ко входу?", isPresented: $confirmExit, titleVisibility: .visible) {
             Button(auth.isAuthenticated ? "Выйти" : "Продолжить", role: auth.isAuthenticated ? .destructive : nil) {
                 mesh.signOut()
@@ -118,11 +121,12 @@ struct SettingsView: View {
 struct SwitchRow: View {
     let title: String, icon: String, note: String?
     @Binding var value: Bool
-    init(_ title: String, _ icon: String, _ value: Binding<Bool>, _ note: String? = nil) {
-        self.title = title; self.icon = icon; self.note = note; _value = value
+    let film: String?, struck: Bool // the icon is crossed out when the switch is on, or when it is off
+    init(_ title: String, _ icon: String, _ value: Binding<Bool>, _ note: String? = nil, film: String? = nil, struck: Bool = false) {
+        self.title = title; self.icon = icon; self.note = note; self.film = film; self.struck = struck; _value = value
     }
     var body: some View {
-        Toggle(isOn: $value) { RowText(title, icon, note) }.tint(Color.brandFill).padding(.horizontal, 18).padding(.vertical, 6).frame(minHeight: 52)
+        Toggle(isOn: $value) { RowText(title, icon, note, film: film, on: value == struck) }.tint(Color.brandFill).padding(.horizontal, 18).padding(.vertical, 6).frame(minHeight: 52)
     }
 }
 
@@ -157,10 +161,11 @@ struct ChoiceRow: View {
 
 private struct RowText: View {
     let title: String, icon: String, note: String?
-    init(_ title: String, _ icon: String, _ note: String?) { self.title = title; self.icon = icon; self.note = note }
+    var film: String? = nil, on = false
+    init(_ title: String, _ icon: String, _ note: String?, film: String? = nil, on: Bool = false) { self.title = title; self.icon = icon; self.note = note; self.film = film; self.on = on }
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: icon).frame(width: 24)
+            Group { if let film = film { MotionIcon(name: film, play: .turn(on), tint: .ink) } else { Image(systemName: icon) } }.frame(width: 24)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                 if let note = note { Text(note).font(.footnote).foregroundColor(.quiet) }
@@ -380,14 +385,14 @@ struct ProxyCircle: View {
                             .font(.system(size: 23, weight: .medium)).foregroundColor(.white)
                         if link == .connecting { RunningArc() }
                     }
-                    .frame(width: 56, height: 56).shadow(color: .black.opacity(0.18), radius: 8, y: 4)
+                    .frame(width: 56, height: 56).shadow(color: .black.opacity(0.08), radius: 12, y: 4)
                 }
                 .buttonStyle(.plain)
                 .transition(Pref.isCalm ? .opacity : .scale.combined(with: .opacity))
                 .accessibilityLabel(link == .ready ? "Прокси подключён" : link == .failed ? "Прокси не отвечает" : "Подключаемся к прокси")
             }
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.65), value: link)
+        .animation(.soft(0.35), value: link)
         .animation(.easeIn(duration: 0.24), value: welcomed)
         .task(id: link) {
             guard link == .ready else { return welcomed = false }

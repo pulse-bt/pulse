@@ -156,6 +156,7 @@ extension MeshManager {
                 if envelope.to == old { envelope.to = new }
                 return OutboxItem(id: item.id, to: item.to == old ? new : item.to, envelope: envelope, chat: item.chat == room.id ? chatId : item.chat)
             }
+            Walls.shared.move(room.id, chatId)
             if isMuted(old) { setMuted(false, old); setMuted(true, new) }
             if isBlocked(old) { setBlocked(false, old); setBlocked(true, new) }
             for group in rooms.compactMap({ peerUsername($0.id) }) where Self.isGroupKey(group) { memberRenamed(old, to: new, group) }
@@ -384,7 +385,7 @@ extension MeshManager {
                 }
                 let plain = self.crypto.decryptOnline(cipher, peerId: from)
                 self.accept(id, from, plain.flatMap { Self.envelope(kind, $0) }
-                    ?? Envelope(k: "text", x: "🔒 Не удалось расшифровать сообщение"))
+                    ?? Envelope(k: "text", x: "Не удалось расшифровать сообщение"))
             }
         }
     }
@@ -433,6 +434,7 @@ extension MeshManager {
         case "del":
             if let msg = written(env.r) ?? (admin || own ? env.r.flatMap { message($0, in: chatId) } : nil) { remove(msg.id, in: chatId, fromMe: nil) }
         case "react":
+            if let id = env.r, let emoji = env.x, !emoji.isEmpty { Motion.react(id, who, emoji) }
             update(env.r, in: chatId, fromMe: nil) { $0.reactions = Self.merged($0.reactions, who, env.x) }
         case "vote":
             update(env.r, in: chatId, fromMe: nil) { msg in
@@ -570,6 +572,7 @@ extension MeshManager {
 
     func react(_ emoji: String, to msg: ChatMessage) {
         let next = msg.reactions?["me"] == emoji ? nil : emoji
+        if let next = next { Motion.react(msg.id, "me", next) }
         update(msg.id, in: msg.chatId, fromMe: nil) { $0.reactions = Self.merged($0.reactions, "me", next) }
         if let user = peerUsername(msg.chatId) { sendControl(Envelope(k: "react", x: next ?? "", r: msg.id), to: user) }
     }
@@ -612,7 +615,7 @@ extension MeshManager {
         let old = (messagesByChat[chatId] ?? []).filter { $0.id == id && (fromMe == nil || $0.isFromMe == fromMe) }
         guard !old.isEmpty else { return }
         let gone = { self.messagesByChat[chatId]?.removeAll { $0.id == id && (fromMe == nil || $0.isFromMe == fromMe) } }
-        if Dust.crumble(id) { withAnimation(.spring(response: 0.42, dampingFraction: 0.86).delay(0.25)) { _ = gone() } } else { _ = gone() }
+        if Dust.crumble(id) { withAnimation(.soft(0.42).delay(0.25)) { _ = gone() } } else { _ = gone() }
         forget(old)
         refreshPreview(chatId)
         saveHistory()

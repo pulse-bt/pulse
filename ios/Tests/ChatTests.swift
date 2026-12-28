@@ -98,6 +98,17 @@ final class ChatTests: XCTestCase {
         }
         try await wait("кружок назад") { back("circle")?.localFile != nil }
 
+        // Every vector animation opens, and a chat keeps its own background
+        for name in ["bell", "bin", "call", "chats", "circle", "download", "eye", "lock", "people", "pin", "play", "plus", "profile", "search", "send", "settings", "smile", "status", "typing", "friend", "under"] + Motion.reactions.values {
+            XCTAssertNotNil(Motion.load(name, .red, .white), "Анимация \(name)")
+        }
+        var wall = Wall()
+        wall.kind = "faces"
+        Walls.shared.set(wall, chat)
+        XCTAssertEqual(Walls.shared.of(chat).kind, "faces")
+        XCTAssertEqual(Walls.shared.of("online_other").kind, "tone")
+        try await shot(WallSheet(chat: chat, tone: mesh.tone("echobot")), "walls")
+
         // Polls, votes and pins
         mesh.sendPoll("Куда идём?", ["В кино", "В парк"], in: chat)
         try await wait("опрос назад") { back("poll")?.options?.count == 2 }
@@ -254,6 +265,8 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(before.isSubset(of: Set((mesh.messagesByChat[next] ?? []).map(\.id))))
         XCTAssertTrue(mesh.messagesByChat[next]?.allSatisfy { $0.chatId == next } == true)
         XCTAssertTrue(mesh.isMuted("echobot2") && !mesh.isMuted("echobot"))
+        XCTAssertEqual(Walls.shared.own(next)?.kind, "faces")
+        XCTAssertNil(Walls.shared.own(chat))
         mesh.sendText("после смены", in: next)
         try await wait("ответ под новым юзом") { mesh.messagesByChat[next]?.contains { !$0.isFromMe && $0.text == "после смены" } == true }
         XCTAssertFalse(mesh.rooms.contains { $0.id == chat })

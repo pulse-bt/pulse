@@ -12,6 +12,7 @@ struct PersonView: View {
     @State private var copied = false
     @State private var confirmClear = false
     @State private var gallery = false
+    @State private var walls = false
     @State private var card: Badge?
 
     var body: some View {
@@ -46,6 +47,7 @@ struct PersonView: View {
                     }
                 }
                 CardGroup {
+                    Button { walls = true } label: { CardRow(title: "Фон чата", icon: "paintpalette") }
                     if mesh.messagesByChat[MeshManager.onlinePrefix + username]?.isEmpty == false {
                         Button { gallery = true } label: { CardRow(title: "Фото, видео и файлы", icon: "photo.on.rectangle") }
                         Button { confirmClear = true } label: { CardRow(title: "Очистить переписку", icon: "eraser", color: .danger) }
@@ -70,6 +72,7 @@ struct PersonView: View {
         .onAppear { mesh.withPeer(username, refresh: true) { _ in } }
         .sheet(item: $card) { BadgeCard(badge: $0) }
         .sheet(isPresented: $gallery) { GalleryView(chatId: MeshManager.onlinePrefix + username) }
+        .sheet(isPresented: $walls) { WallSheet(chat: MeshManager.onlinePrefix + username, tone: mesh.tone(username)) }
         .confirmationDialog("Очистить переписку на этом телефоне?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Очистить", role: .destructive) { mesh.clearChat(chatId: MeshManager.onlinePrefix + username) }
         }
@@ -82,7 +85,7 @@ struct PersonView: View {
                 Text(title).font(.footnote.weight(.medium))
             }
             .foregroundColor(tone.text).frame(maxWidth: .infinity).frame(height: 68)
-            .background(tone.wash, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .background(tone.wash, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
     }
 
@@ -343,6 +346,6 @@ struct EditProfileSheet: View {
 struct FieldStyle: ViewModifier {
     func body(content: Content) -> some View {
         content.foregroundColor(.ink).padding(.horizontal, 18).padding(.vertical, 14)
-            .background(Color.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .background(Color.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 }

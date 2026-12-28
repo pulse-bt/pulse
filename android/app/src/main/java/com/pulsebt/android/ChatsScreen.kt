@@ -26,7 +26,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Verified
@@ -42,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,6 +71,8 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
     val haze = remember { HazeState() }
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    var groups by remember { mutableIntStateOf(0) }
+    var searched by remember { mutableStateOf(false) }
     var grouping by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<String?>(null) }
     val q = OnlineRelayManager.clean(query)
@@ -95,12 +97,16 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
                 }
                 if (q.isNotEmpty()) {
                     val people = store.relay.searchResults.filter { it.username != store.username }
-                    item(key = "people") { SectionTitle(if (people.isEmpty()) "Никого не нашли" else "Люди") }
+                    item(key = "people") { if (people.isEmpty() && rooms.isEmpty()) Column(Modifier.fillMaxWidth().padding(top = 70.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Playing("under", 1, null, null, 132.dp)
+                        Text("Никого не нашли", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    } else SectionTitle(if (people.isEmpty()) "Никого не нашли" else "Люди") }
                     items(people, key = { "person:" + it.username }) { person -> PersonRow(person) { onPerson(person.username) } }
                 } else if (rooms.none { it.user != ChatStore.SAVED }) {
                     item(key = "empty") {
                         Column(Modifier.fillMaxWidth().padding(top = 90.dp, start = 40.dp, end = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("Здесь появятся чаты", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+                            Playing("friend", 1, null, null, 132.dp)
+                            Text("Здесь появятся чаты", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                             Text("Найди человека по @имени и напиши ему", Modifier.padding(top = 8.dp, bottom = 20.dp), color = soft.quiet, textAlign = TextAlign.Center)
                             Box(Modifier.widthIn(max = 240.dp)) { BigButton("Найти человека") { searching = true } }
                         }
@@ -127,7 +133,7 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
                             Box { if (query.isEmpty()) Text("Имя или @username", color = soft.quiet, fontSize = 16.sp); field() }
                         }
                     }
-                    GlassIcon(Icons.Rounded.Close, "Закрыть поиск") { searching = false; query = "" }
+                    GlassButton("Закрыть поиск", onClick = { searching = false; query = "" }) { Turning("search", true, "Закрыть поиск", it, from = false) }
                 } else {
                     Row(Modifier.height(46.dp).glass(CircleShape).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("Чаты", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
@@ -136,8 +142,8 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
                         }
                     }
                     Spacer(Modifier.weight(1f))
-                    if (store.auth.isAuthenticated.value) GlassIcon(Icons.Outlined.GroupAdd, "Новая группа") { grouping = true }
-                    GlassIcon(Icons.Outlined.Search, "Поиск и новый чат") { searching = true }
+                    if (store.auth.isAuthenticated.value) GlassButton("Новая группа", onClick = { groups++; grouping = true }) { Playing("people", groups, "Новая группа", it) }
+                    GlassButton("Поиск и новый чат", onClick = { searched = true; searching = true }) { Turning("search", false, "Поиск и новый чат", it, from = searched) }
                 }
             }
             if (Net.settings.active != null) ProxyCircle(
@@ -174,15 +180,15 @@ private fun ChatRow(store: ChatStore, room: OnlineRoom, onOpen: () -> Unit, onDe
 
     Box(Modifier.padding(horizontal = 8.dp, vertical = 1.dp)) {
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
                 .background(if (room.unread > 0) tone.wash else Color.Transparent)
                 .combinedClickable(onClick = onOpen, onLongClick = { menu = true }, onLongClickLabel = "Действия с чатом")
-                .padding(horizontal = 12.dp, vertical = 11.dp),
+                .padding(horizontal = 12.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             ChatAvatar(store, room.user, online = person?.online == true)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         store.name(room.user), Modifier.weight(1f, fill = false), fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         fontWeight = if (room.unread > 0) FontWeight.SemiBold else FontWeight.Medium
@@ -205,7 +211,7 @@ private fun ChatRow(store: ChatStore, room: OnlineRoom, onOpen: () -> Unit, onDe
                         Modifier.weight(1f), color = if (typing) tone.text() else soft.quiet, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                     if (room.unread > 0) {
-                        Box(Modifier.widthIn(min = 22.dp).height(22.dp).background(tone.fill, CircleShape).padding(horizontal = 7.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.widthIn(min = 22.dp).height(22.dp).background(tone.fill, CircleShape).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
                             Text("${room.unread}", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 13.sp)
                         }
                     } else if (room.pinned) Icon(Icons.Outlined.PushPin, "Закреплён", Modifier.size(15.dp), tint = soft.quiet)
@@ -233,7 +239,7 @@ private fun PersonRow(person: RemoteUser, onClick: () -> Unit) {
                 Text(person.name, fontSize = 17.sp, fontWeight = FontWeight.Medium)
                 if (person.badge != null) BadgeView(person.badge, 16.dp) else if (person.verified) Icon(Icons.Rounded.Verified, "Подтверждён", Modifier.size(16.dp), tint = soft.brand)
             }
-            Text("@${person.username}", color = soft.quiet, fontSize = 14.sp)
+            Text("@${person.username}", color = soft.quiet, fontSize = 15.sp)
         }
     }
 }

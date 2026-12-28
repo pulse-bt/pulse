@@ -129,12 +129,12 @@ fun StickerMaker(picture: Bitmap, onClose: () -> Unit, onDone: (ByteArray) -> Un
                     }
                 }
             ) { drawIntoCanvas { StickerArt.draw(it.nativeCanvas, size.width, picture, shape, zoom, x, y) } }
-            Text("Двигай и увеличивай пальцами", color = soft.quiet, fontSize = 14.sp)
+            Text("Двигай и увеличивай пальцами", color = soft.quiet, fontSize = 15.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 StickerArt.Shape.entries.forEach { one ->
                     Text(
                         one.title, Modifier.clip(CircleShape).background(if (one == shape) soft.brand.copy(alpha = 0.14f) else Color.Transparent)
-                            .clickable { shape = one; settle() }.padding(horizontal = 13.dp, vertical = 12.dp),
+                            .clickable { shape = one; settle() }.padding(horizontal = 12.dp, vertical = 12.dp),
                         color = if (one == shape) soft.brand else soft.quiet, fontSize = 15.sp, fontWeight = FontWeight.Medium
                     )
                 }

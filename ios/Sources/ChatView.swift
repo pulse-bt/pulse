@@ -51,6 +51,12 @@ struct ChatView: View {
     }
 
     @State private var scroll = ChatScroll()
+    @State private var circles = 0
+    @State private var pins = 1
+    @State private var wasTyped = false // the microphone and the arrow are one icon that turns
+    @ObservedObject private var walls = Walls.shared
+    @ObservedObject private var callCenter = CallCenter.shared
+    private var wall: Wall { walls.of(chatId) }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -61,7 +67,8 @@ struct ChatView: View {
                         let previous = i > 0 ? list[i - 1] : nil
                         let newDay = previous.map { !Calendar.current.isDate($0.timestamp, inSameDayAs: msg.timestamp) } ?? true
                         if newDay {
-                            Text(When.day(msg.timestamp)).font(.footnote.weight(.medium)).foregroundColor(.quiet).padding(.vertical, 14)
+                            Text(When.day(msg.timestamp)).font(.footnote.weight(.medium)).foregroundColor(.quiet).padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(Color.paper.opacity(wall.kind == "photo" ? 0.8 : 0), in: Capsule()).padding(.vertical, 8)
                         }
                         if msg.kind == "note" { NoteRow(msg: msg).padding(.vertical, 8).id(msg.id) } else {
                         let next = i + 1 < list.count ? list[i + 1] : nil
@@ -88,7 +95,7 @@ struct ChatView: View {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
                 if !user.isEmpty, mesh.typingUntil[user] != nil {
-                    TypingDrops(tone: tone).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 6)
+                    MotionIcon(name: "typing", play: .loop, tint: tone.text, size: 28).padding(.horizontal, 14).padding(.vertical, 6).background(Color.card, in: Capsule()).accessibilityElement().accessibilityLabel("Печатает").frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 6)
                         .transition(Pref.isCalm ? .opacity : .scale(scale: 0.6, anchor: .bottomLeading).combined(with: .opacity))
                 }
                 if messages.isEmpty && !searching && !user.isEmpty {
@@ -110,7 +117,7 @@ struct ChatView: View {
                 Color.clear.frame(height: 1).id("end").background(ScrollFinder(scroll: scroll))
             }
             .scrollDismissesKeyboard(.interactively)
-            .background { Color.paper.overlay(tone.fill.opacity(0.05)).ignoresSafeArea() }
+            .background { WallView(wall: wall, tone: tone).ignoresSafeArea() }
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
                     header
@@ -129,7 +136,7 @@ struct ChatView: View {
             .onChange(of: mesh.typingUntil[user] != nil) { on in
                 if on { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { scroll.settle(animated: true) } }
             }
-            .animation(.spring(response: 0.35, dampingFraction: 0.75), value: mesh.typingUntil[user] != nil)
+            .animation(.soft(0.35), value: mesh.typingUntil[user] != nil)
             .onChange(of: focused) { on in
                 guard on else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { scroll.settle(animated: true) }
@@ -159,7 +166,7 @@ struct ChatView: View {
             Task {
                 for item in items { // one after another, so the order stays
                     guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
-                    await MainActor.run { mesh.sendPhoto(data, in: chatId, ttl: ttl) }
+                    await MainActor.run { mesh.sendPhoto(data, in: chatId, ttl: ttl, replyTo: replyTo); replyTo = nil }
                 }
             }
         }
@@ -181,7 +188,7 @@ struct ChatView: View {
             .ignoresSafeArea()
         }
         .fullScreenCover(isPresented: $shooting) {
-            CameraPicker { mesh.sendPhoto($0, in: chatId, ttl: ttl) } onMovie: { url in
+            CameraPicker { mesh.sendPhoto($0, in: chatId, ttl: ttl, replyTo: replyTo); replyTo = nil } onMovie: { url in
                 preparing = true
                 Task { @MainActor in
                     await sendMovie(url)
@@ -252,10 +259,10 @@ struct ChatView: View {
                     .glass(Capsule(), tint: tone.text)
                 }
                 if !user.isEmpty && group == nil {
-                    Button { focused = false; CallCenter.shared.start(user) } label: { GlassIcon(system: "phone", tint: tone.text) }.accessibilityLabel("Позвонить")
+                    Button { focused = false; CallCenter.shared.start(user) } label: { GlassMotion(name: "call", play: .turn(callCenter.isBusy && callCenter.user == user), tint: tone.text) }.accessibilityLabel("Позвонить")
                 }
                 Button { withAnimation(.snappy) { searching.toggle(); query = "" } } label: {
-                    GlassIcon(system: searching ? "xmark" : "magnifyingglass", tint: tone.text)
+                    GlassMotion(name: "search", play: .turn(searching), tint: tone.text)
                 }
                 .accessibilityLabel(searching ? "Закрыть поиск" : "Поиск в чате")
             }
@@ -274,7 +281,7 @@ struct ChatView: View {
         HStack(spacing: 10) {
             Button(action: show) {
                 HStack(spacing: 10) {
-                    Image(systemName: "pin.fill").font(.footnote).foregroundColor(tone.text)
+                    MotionIcon(name: "pin", play: .once(pins), tint: tone.text, size: 18)
                     Text(msg.text).font(.subheadline).foregroundColor(.ink).lineLimit(1)
                     Spacer(minLength: 0)
                 }
@@ -321,7 +328,7 @@ struct ChatView: View {
             Text("Контакт заблокирован").font(.subheadline).foregroundColor(.quiet)
             WideButton(title: "Разблокировать", soft: true) { mesh.setBlocked(false, user) }
         }
-        .padding(14).glass(RoundedRectangle(cornerRadius: 26, style: .continuous)).padding(.horizontal, 12).padding(.bottom, 8)
+        .padding(14).glass(RoundedRectangle(cornerRadius: 24, style: .continuous)).padding(.horizontal, 12).padding(.bottom, 8)
     }
 
     @ViewBuilder private var composer: some View {
@@ -393,11 +400,12 @@ struct ChatView: View {
                             .focused($focused)
                             .padding(.leading, 16).padding(.vertical, 11)
                         if !canSend && editing == nil {
-                            fieldButton(stickers ? "keyboard" : "face.smiling", "Стикеры") {
+                            fieldButton("smile", .turn(stickers), "Стикеры") {
                                 withAnimation(.snappy) { stickers.toggle() }
                                 focused = !stickers
                             }
-                            fieldButton("circle.dashed", "Записать кружок") {
+                            fieldButton("circle", .once(circles), "Записать кружок") {
+                                circles += 1
                                 stickers = false
                                 focused = false
                                 mesh.voiceAndNotify.stopPlaying()
@@ -407,14 +415,14 @@ struct ChatView: View {
                     }
                         .padding(.trailing, canSend ? 16 : 4)
                         .frame(minHeight: 44)
-                        .glass(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                        .onChange(of: text) { _ in typing() }
+                        .glass(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .onChange(of: text) { _ in typing(); let now = canSend; DispatchQueue.main.async { wasTyped = now } }
                 }
                 if canSend && !mesh.voiceAndNotify.isRecording {
-                    Button(action: send) { SendIcon(tone: tone, system: editing != nil ? "checkmark" : "arrow.up") }
+                    Button(action: send) { SendIcon(tone: tone, arrow: true, from: wasTyped, check: editing != nil) }
                         .buttonStyle(.plain).accessibilityLabel(editing != nil ? "Сохранить" : "Отправить")
                 } else {
-                    VoiceRecorder(voice: mesh.voiceAndNotify, tone: tone) { clip in
+                    VoiceRecorder(voice: mesh.voiceAndNotify, tone: tone, fromArrow: wasTyped) { clip in
                         mesh.sendVoice(clip, in: chatId, ttl: ttl, replyTo: replyTo)
                         replyTo = nil
                     }
@@ -425,7 +433,7 @@ struct ChatView: View {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3), spacing: 6) {
                         Button { making = true } label: {
                             VStack(spacing: 4) { Image(systemName: "plus").font(.system(size: 24)); Text("Свой").font(.subheadline.weight(.medium)) }
-                                .foregroundColor(tone.text).frame(width: 90, height: 90).background(tone.wash, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                                .foregroundColor(tone.text).frame(width: 90, height: 90).background(tone.wash, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                         }
                         .buttonStyle(.plain).accessibilityLabel("Сделать свой стикер")
                         ForEach(mesh.ownStickers, id: \.self) { file in
@@ -441,7 +449,7 @@ struct ChatView: View {
                     .padding(14)
                 }
                 .frame(height: 300)
-                .glass(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                .glass(RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .transition(.opacity)
             }
         }
@@ -456,8 +464,8 @@ struct ChatView: View {
         withAnimation(.snappy) { stickers = false }
     }
 
-    private func fieldButton(_ icon: String, _ label: String, _ run: @escaping () -> Void) -> some View {
-        Button(action: run) { Image(systemName: icon).font(.system(size: 19)).foregroundColor(.quiet).frame(width: 40, height: 44).contentShape(Rectangle()) }
+    private func fieldButton(_ film: String, _ play: MotionIcon.Play, _ label: String, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) { MotionIcon(name: film, play: play, tint: .quiet).frame(width: 40, height: 44).contentShape(Rectangle()) }
             .buttonStyle(.plain).accessibilityLabel(label)
     }
 
@@ -506,9 +514,14 @@ struct ChatView: View {
 
 private struct SendIcon: View {
     let tone: PersonTone
-    let system: String
+    let arrow: Bool
+    let from: Bool
+    var check = false
     var body: some View {
-        Image(systemName: system).font(.system(size: 18, weight: .semibold)).foregroundColor(.white)
+        Group {
+            if check { Image(systemName: "checkmark").font(.system(size: 18, weight: .semibold)).foregroundColor(.white) }
+            else { MotionIcon(name: "send", play: .turn(arrow), tint: .white, size: 25, from: from) }
+        }
             .frame(width: 44, height: 44).background(tone.fill, in: Circle())
     }
 }
@@ -517,7 +530,9 @@ private struct SendIcon: View {
 private struct VoiceRecorder: View {
     @ObservedObject var voice: VoiceAndNotifyManager
     let tone: PersonTone
+    let fromArrow: Bool
     let onClip: (VoiceClip) -> Void
+    @State private var bins = 0 // the lid opens first, then the recording is gone
     @State private var drag: CGSize = .zero
     @State private var locked = false
     @State private var pressed = false
@@ -535,7 +550,7 @@ private struct VoiceRecorder: View {
         HStack(spacing: 8) {
             if voice.isRecording {
                 if locked {
-                    Button(action: cancel) { GlassIcon(system: "trash", tint: .danger) }.buttonStyle(.plain).accessibilityLabel("Удалить запись")
+                    Button(action: throwAway) { GlassMotion(name: "bin", play: .once(bins), tint: .danger) }.buttonStyle(.plain).accessibilityLabel("Удалить запись")
                 }
                 HStack(spacing: 10) {
                     Circle().fill(Color.danger).frame(width: 9, height: 9)
@@ -551,9 +566,9 @@ private struct VoiceRecorder: View {
                 .padding(.horizontal, 16).frame(height: 44).glass(Capsule())
             }
             if locked {
-                Button(action: finish) { SendIcon(tone: tone, system: "arrow.up") }.buttonStyle(.plain).accessibilityLabel("Отправить запись")
+                Button(action: finish) { SendIcon(tone: tone, arrow: true, from: false) }.buttonStyle(.plain).accessibilityLabel("Отправить запись")
             } else {
-                SendIcon(tone: tone, system: "mic")
+                SendIcon(tone: tone, arrow: false, from: fromArrow)
                     .scaleEffect(voice.isRecording ? 1.2 : 1)
                     .animation(.snappy, value: voice.isRecording)
                     .overlay(alignment: .top) { if voice.isRecording { lock } }
@@ -579,7 +594,7 @@ private struct VoiceRecorder: View {
     private var lock: some View {
         let caught = rise >= 1
         return VStack(spacing: 10) {
-            Image(systemName: caught ? "lock.fill" : "lock.open").font(.system(size: 17, weight: .medium)).foregroundColor(caught ? .white : .ink)
+            MotionIcon(name: "lock", play: .turn(caught), tint: caught ? .white : .ink)
             Image(systemName: "chevron.up").font(.system(size: 13, weight: .semibold)).foregroundColor(caught ? .white : .quiet).offset(y: -5 * rise)
         }
         .frame(width: 44, height: 76).background(caught ? tone.fill : Color.card, in: Capsule())
@@ -631,8 +646,13 @@ private struct VoiceRecorder: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { withAnimation { hint = nil } }
     }
 
-    private func cancel() { voice.cancelRecording(); locked = false; drag = .zero }
-    private func finish() { voice.stopRecording(onFinished: onClip); locked = false; drag = .zero }
+    private func throwAway() {
+        guard bins == 0 else { return }
+        bins = 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + (Pref.isCalm ? 0 : 0.62)) { if bins > 0, voice.isRecording { cancel() } }
+    }
+    private func cancel() { bins = 0; voice.cancelRecording(); locked = false; drag = .zero }
+    private func finish() { bins = 0; voice.stopRecording(onFinished: onClip); locked = false; drag = .zero }
 }
 
 /// Not a message of anyone: a changed key, something that happened in a group
@@ -686,7 +706,10 @@ struct Bubble: View {
                     HStack(spacing: 4) {
                         ForEach(reactions.sorted { $0.key < $1.key }, id: \.key) { who, emoji in
                             Button { if who == "me" { mesh.react(emoji, to: msg) } } label: {
-                                Text(emoji).font(.system(size: 15)).padding(.horizontal, 8).frame(height: 28).background(tone.wash, in: Capsule())
+                                Group {
+                                    if let film = Motion.reactions[emoji] { MotionIcon(name: film, play: .once(Motion.isFresh(msg.id, who, emoji) ? 1 : 0), size: 24) } else { Text(emoji).font(.system(size: 15)) }
+                                }
+                                .padding(.horizontal, 8).frame(height: 30).background(tone.wash, in: Capsule()).background(Color.card, in: Capsule()).accessibilityElement().accessibilityLabel(emoji)
                             }
                             .buttonStyle(.plain)
                         }
@@ -730,6 +753,7 @@ struct Bubble: View {
         content
             .padding(.horizontal, bare ? 2 : 13).padding(.vertical, bare ? 2 : 9)
             .background(bare ? Color.clear : msg.isFromMe ? tone.fill : Color.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .environment(\.gap, bare ? .paper : msg.isFromMe ? tone.fill : .card).environment(\.snapshot, still != nil)
     }
 
     /// Only this message on a transparent ground, so the dust has its exact shape
@@ -746,7 +770,7 @@ struct Bubble: View {
 
     private func love() {
         let adds = msg.reactions?["me"] != "❤️"
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.55)) { mesh.react("❤️", to: msg) }
+        withAnimation(.soft(0.35)) { mesh.react("❤️", to: msg) }
         guard adds else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         guard !Pref.isCalm else { return }
@@ -767,7 +791,7 @@ struct Bubble: View {
                 Button { msg.replyToId.map(onQuote) } label: {
                     Text(quote).font(.footnote).foregroundColor(soft).lineLimit(2)
                         .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background((msg.isFromMe ? Color.white : tone.fill).opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .background((msg.isFromMe ? Color.white : tone.fill).opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
@@ -775,7 +799,7 @@ struct Bubble: View {
                 Button(action: onPhoto) {
                     Image(uiImage: image).resizable().scaledToFill()
                         .frame(width: 236, height: min(300, max(120, 236 * image.size.height / max(1, image.size.width))))
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
                 .buttonStyle(.plain).background { Spot(id: "photo-" + msg.id) }.padding(.horizontal, -7).padding(.top, -3).accessibilityLabel("Открыть фото")
                 footer.frame(maxWidth: .infinity, alignment: .trailing).frame(width: 222)
@@ -806,7 +830,7 @@ struct Bubble: View {
                             .padding(.horizontal, 8).frame(height: 24).background(.black.opacity(0.45), in: Capsule()).padding(8)
                     }
                     .frame(width: 236, height: videoHeight)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).padding(.horizontal, -7).padding(.top, -3)
@@ -833,13 +857,12 @@ struct Bubble: View {
                     HStack(spacing: 12) {
                         ZStack {
                             Circle().fill(msg.isFromMe ? Color.white : tone.fill)
-                            Image(systemName: here || msg.lost == true ? "doc.fill" : mesh.transfers[msg.id] != nil ? "xmark" : "arrow.down").font(.system(size: 17))
-                                .foregroundColor(msg.isFromMe ? tone.fill : .white)
-                            if let part = mesh.transfers[msg.id] {
-                                Circle().trim(from: 0, to: max(0.04, part)).stroke(msg.isFromMe ? tone.fill : .white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                                    .rotationEffect(.degrees(-90)).padding(3).animation(.linear(duration: 0.2), value: part)
+                            let part = mesh.transfers[msg.id].map { CGFloat($0) }
+                            if part == nil, !arrived, here || msg.lost == true {
+                                Image(systemName: "doc.fill").font(.system(size: 17)).foregroundColor(msg.isFromMe ? tone.fill : .white)
+                            } else {
+                                MotionIcon(name: "download", play: .load(part, done: arrived), tint: msg.isFromMe ? tone.fill : .white, size: 30, system: "arrow.down")
                             }
-                            if arrived { DoneMark() }
                         }
                         .frame(width: 42, height: 42)
                         .onChange(of: here) { now in
@@ -893,8 +916,7 @@ struct Bubble: View {
         let seconds = Int((msg.duration ?? VoiceLength.of(audio, id: msg.id)).rounded())
         return Button { mesh.voiceAndNotify.playAudio(audio, messageId: msg.id) } label: {
             HStack(spacing: 10) {
-                Image(systemName: playing ? "pause.fill" : "play.fill").font(.system(size: 16))
-                    .foregroundColor(msg.isFromMe ? tone.fill : .white).frame(width: 40, height: 40)
+                MotionIcon(name: "play", play: .turn(playing), tint: msg.isFromMe ? tone.fill : .white, size: 24, system: "play.fill").frame(width: 40, height: 40)
                     .background(msg.isFromMe ? Color.white : tone.fill, in: Circle())
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 2.5) {
@@ -1034,7 +1056,7 @@ struct PhotoViewer: View {
             .onTapGesture(count: 2) { if zoom > 1 { reset() } else { withAnimation(.snappy) { zoom = 2.5; baseZoom = 2.5 } } }
         }
         .ignoresSafeArea()
-        .onAppear { withAnimation(Pref.isCalm ? nil : .spring(response: 0.38, dampingFraction: 0.84)) { open = true } }
+        .onAppear { withAnimation(Pref.isCalm ? nil : .soft(0.38)) { open = true } }
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape, close)
     }
@@ -1047,7 +1069,7 @@ struct PhotoViewer: View {
 
     private func close() {
         guard open else { return }
-        withAnimation(Pref.isCalm ? nil : .spring(response: 0.32, dampingFraction: 0.9)) { open = false; zoom = 1; shift = .zero }
+        withAnimation(Pref.isCalm ? nil : .soft(0.32)) { open = false; zoom = 1; shift = .zero }
         DispatchQueue.main.asyncAfter(deadline: .now() + (Pref.isCalm ? 0 : 0.3), execute: onClose)
     }
 

@@ -265,6 +265,7 @@ struct GroupView: View {
     @State private var adding = false
     @State private var chosen: [String] = []
     @State private var gallery = false
+    @State private var walls = false
     @State private var leaving = false
     @State private var picked: String?
 
@@ -284,6 +285,7 @@ struct GroupView: View {
                         Button { chosen = []; adding = true } label: { CardRow(title: "Добавить людей", icon: "person.badge.plus") }
                     }
                     Button { gallery = true } label: { CardRow(title: "Фото, видео и файлы", icon: "photo.on.rectangle") }
+                    Button { walls = true } label: { CardRow(title: "Фон чата", icon: "paintpalette") }
                     Button { mesh.setMuted(!muted, key) } label: { CardRow(title: muted ? "Включить звук" : "Без звука", icon: muted ? "bell" : "bell.slash") }
                 }
                 if room?.left != true {
@@ -315,6 +317,7 @@ struct GroupView: View {
         .overlay(alignment: .topTrailing) { Button { dismiss() } label: { GlassIcon(system: "xmark") }.buttonStyle(.plain).padding(14).accessibilityLabel("Закрыть") }
         .onAppear { for user in mesh.groupPeers(key) { mesh.withPeer(user) { _ in } } }
         .sheet(isPresented: $gallery) { GalleryView(chatId: chatId) }
+        .sheet(isPresented: $walls) { WallSheet(chat: chatId, tone: tone) }
         .sheet(isPresented: $adding) {
             NavigationStack {
                 ScrollView { PeoplePicker(chosen: $chosen, hidden: room?.memberIds ?? []).padding(18) }
@@ -459,7 +462,7 @@ struct GalleryView: View {
                                         if let image = (msg.imageData ?? msg.preview).flatMap(AvatarCache.image) { Image(uiImage: image).resizable().scaledToFill() }
                                     }
                                     .overlay { if msg.kind == "video" { TransferMark(part: mesh.transfers[msg.id], icon: msg.localFile == nil ? "arrow.down" : "play.fill").scaleEffect(0.75) } }
-                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous)).contentShape(Rectangle())
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous)).contentShape(Rectangle())
                                 }
                                 .accessibilityLabel(msg.text)
                             }

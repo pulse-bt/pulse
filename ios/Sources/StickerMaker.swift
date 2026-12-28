@@ -122,7 +122,7 @@ struct StickerMaker: View {
                     PhotosPicker(selection: $item, matching: .images) {
                         Label(picture == nil ? "Выбрать фото" : "Другое фото", systemImage: "photo").foregroundColor(.brand)
                             .frame(maxWidth: .infinity, minHeight: picture == nil ? 180 : 48)
-                            .background(picture == nil ? Color.card : .clear, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                            .background(picture == nil ? Color.card : .clear, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                     }
                 }
                 .padding(18)

@@ -7,6 +7,9 @@ packages:
   WebRTC:
     url: https://github.com/stasel/WebRTC
     exactVersion: 159.0.0
+  Lottie:
+    url: https://github.com/airbnb/lottie-spm
+    exactVersion: 4.5.0
 targets:
   Pulse:
     type: application
@@ -15,6 +18,7 @@ targets:
       - path: Sources
     dependencies:
       - package: WebRTC
+      - package: Lottie
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.pulsebt.ios

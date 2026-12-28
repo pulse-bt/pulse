@@ -649,7 +649,7 @@ struct CallView: View {
     var body: some View {
         let profile = mesh.profiles[call.user], tone = mesh.tone(call.user)
         ZStack {
-            LinearGradient(colors: [Color(UIColor(hex: tone.hex).mixed(with: .black, 0.55)), Color(UIColor(hex: 0x1A191F))], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
+            Color(UIColor(hex: tone.hex).mixed(with: UIColor(hex: 0x1A191F), 0.72)).ignoresSafeArea()
             if video, let track = call.remoteVideo {
                 VideoSurface(track: track, fill: true).ignoresSafeArea()
                 Color.clear.contentShape(Rectangle()).ignoresSafeArea().onTapGesture { withAnimation(.easeOut(duration: 0.2)) { shown.toggle() } }
@@ -704,7 +704,7 @@ struct CallView: View {
             .offset(move)
             .gesture(DragGesture(minimumDistance: 8).onChanged { move = $0.translation }.onEnded { drag in
                 let far = drag.predictedEndTranslation
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                withAnimation(.soft(0.35)) {
                     corner = Alignment(horizontal: far.width > 80 ? .trailing : far.width < -80 ? .leading : corner.horizontal,
                                        vertical: far.height > 80 ? .bottom : far.height < -80 ? .top : corner.vertical)
                     move = .zero

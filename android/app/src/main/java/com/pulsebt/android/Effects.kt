@@ -6,7 +6,7 @@ import android.os.Looper
 import android.util.Patterns
 import android.view.TextureView
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -213,11 +213,14 @@ fun DustLayer() {
     }
 }
 
+/** The one curve of the interface: quick start, soft stop, no overshoot */
+val Ease = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
 /** A message sent just now flies up from the input field, an incoming one grows from its corner */
 @Composable
 fun Modifier.arrives(msg: OnlineMessage): Modifier {
     val here = remember(msg.id) { Animatable(if (Pref.calm || System.currentTimeMillis() - msg.time > 800) 1f else 0f) }
-    LaunchedEffect(msg.id) { here.animateTo(1f, spring(0.72f, 260f)) }
+    LaunchedEffect(msg.id) { here.animateTo(1f, tween(320, easing = Ease)) }
     if (here.value == 1f && !here.isRunning) return this
     return graphicsLayer {
         val left = 1 - here.value

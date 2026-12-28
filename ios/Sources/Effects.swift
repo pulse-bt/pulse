@@ -183,7 +183,7 @@ struct Arrive: ViewModifier {
             .scaleEffect(here ? 1 : 0.82, anchor: msg.isFromMe ? .bottomTrailing : .bottomLeading)
             .offset(y: here ? 0 : msg.isFromMe ? 70 : 18)
             .opacity(here ? 1 : 0)
-            .onAppear { if !here { withAnimation(.spring(response: 0.42, dampingFraction: 0.74)) { here = true } } }
+            .onAppear { if !here { withAnimation(.soft(0.32)) { here = true } } }
     }
 }
 

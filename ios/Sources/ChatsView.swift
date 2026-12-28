@@ -3,6 +3,7 @@ import SwiftUI
 struct RootView: View {
     @EnvironmentObject var mesh: MeshManager
     @State private var tab = 0
+    @State private var turns = [0, 0, 0]
     @State private var path: [String] = []
     @State private var settingsPath = NavigationPath()
 
@@ -21,9 +22,9 @@ struct RootView: View {
                 settings.opacity(tab == 2 ? 1 : 0).allowsHitTesting(tab == 2).accessibilityHidden(tab != 2)
                 if path.isEmpty && settingsPath.isEmpty {
                     HStack(spacing: 4) {
-                        tabButton(0, "Чаты", "bubble.left.and.bubble.right")
-                        tabButton(1, "Профиль", "person")
-                        tabButton(2, "Настройки", "gearshape")
+                        tabButton(0, "Чаты", "chats")
+                        tabButton(1, "Профиль", "profile")
+                        tabButton(2, "Настройки", "settings")
                     }
                     .padding(5)
                     .glass(Capsule())
@@ -41,21 +42,17 @@ struct RootView: View {
     }
 
     private func tabButton(_ index: Int, _ title: String, _ icon: String) -> some View {
-        Button { tab = index } label: {
-            Label(title, systemImage: icon)
-                .labelStyle(TabStyle())
+        Button { if tab != index { turns[index] += 1 }; tab = index } label: {
+            VStack(spacing: 2) {
+                MotionIcon(name: icon, play: .once(turns[index]), tint: tab == index ? .brand : .quiet)
+                Text(title).font(.system(size: 12, weight: .medium))
+            }
                 .foregroundColor(tab == index ? .brand : .quiet)
                 .frame(width: 92, height: 50)
                 .background(tab == index ? Color.brand.opacity(0.12) : .clear, in: Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(tab == index ? .isSelected : [])
-    }
-}
-
-private struct TabStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        VStack(spacing: 2) { configuration.icon.font(.system(size: 18)); configuration.title.font(.system(size: 12, weight: .medium)) }
     }
 }
 
@@ -68,6 +65,8 @@ struct ChatsView: View {
     @State private var profileUser: RemoteUserProfile?
     @State private var toDelete: ChatRoom?
     @State private var grouping = false
+    @State private var groups = 0
+    @State private var searched = false
     @FocusState private var searchFocused: Bool
 
     private var rooms: [ChatRoom] {
@@ -114,13 +113,18 @@ struct ChatsView: View {
                 Text("Люди").font(.headline).foregroundColor(.quiet).padding(.top, 12).padding(.horizontal, 20).plainRow()
                 let people = mesh.onlineRelay.searchResults.filter { $0.username != mesh.myUsername }
                 if people.isEmpty {
-                    Text("Никого не нашли").foregroundColor(.quiet).padding(.horizontal, 20).plainRow()
+                    VStack(spacing: 6) {
+                        if foundRooms.isEmpty { MotionIcon(name: "under", play: .once(1), size: 132) }
+                        Text("Никого не нашли").foregroundColor(.quiet)
+                    }
+                    .frame(maxWidth: .infinity, alignment: foundRooms.isEmpty ? .center : .leading).padding(.horizontal, 20).plainRow()
                 }
                 ForEach(people) { user in
                     Button { profileUser = user } label: { personRow(user) }.buttonStyle(.plain).plainRow()
                 }
             } else if !rooms.contains(where: { $0.id != MeshManager.savedId }) {
                 VStack(spacing: 10) {
+                    MotionIcon(name: "friend", play: .once(1), size: 132)
                     Text("Здесь появятся чаты").font(.title2.weight(.semibold)).foregroundColor(.ink)
                     Text("Найди человека по @имени и напиши ему").foregroundColor(.quiet)
                     Button("Найти человека", action: openSearch)
@@ -173,7 +177,7 @@ struct ChatsView: View {
                 }
                 .padding(.horizontal, 16).frame(height: 44)
                 .glass(Capsule())
-                Button(action: closeSearch) { GlassIcon(system: "xmark") }.accessibilityLabel("Закрыть поиск")
+                Button(action: closeSearch) { GlassMotion(name: "search", play: .turn(true), from: false) }.accessibilityLabel("Закрыть поиск")
             } else {
                 HStack(spacing: 8) {
                     Text("Чаты").font(.system(size: 20, weight: .semibold)).foregroundColor(.ink)
@@ -184,8 +188,8 @@ struct ChatsView: View {
                 .padding(.horizontal, 18).frame(height: 44)
                 .glass(Capsule())
                 Spacer()
-                Button { grouping = true } label: { GlassIcon(system: "person.2") }.accessibilityLabel("Новая группа")
-                Button(action: openSearch) { GlassIcon(system: "magnifyingglass") }.accessibilityLabel("Поиск и новый чат")
+                Button { groups += 1; grouping = true } label: { GlassMotion(name: "people", play: .once(groups)) }.accessibilityLabel("Новая группа")
+                Button(action: openSearch) { GlassMotion(name: "search", play: .turn(false), from: searched) }.accessibilityLabel("Поиск и новый чат")
             }
         }
         .buttonStyle(.plain)
@@ -193,7 +197,7 @@ struct ChatsView: View {
         .padding(.top, 4)
     }
 
-    private func openSearch() { withAnimation(.snappy) { searching = true }; searchFocused = true }
+    private func openSearch() { searched = true; withAnimation(.snappy) { searching = true }; searchFocused = true }
     private func closeSearch() { searchFocused = false; query = ""; withAnimation(.snappy) { searching = false } }
 
     private func toggle(_ room: ChatRoom) {
@@ -273,7 +277,7 @@ struct ChatRow: View {
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 11)
-        .background(unread > 0 ? tone.wash : .clear, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .background(unread > 0 ? tone.wash : .clear, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .padding(.horizontal, 8).padding(.vertical, 1)
         .contentShape(Rectangle())
     }
@@ -298,10 +302,9 @@ struct StatusMark: View {
         Group {
             switch status {
             case .failed: Image(systemName: "exclamationmark.circle.fill").foregroundColor(.danger).accessibilityLabel("Не доставлено")
-            case .sending: Image(systemName: "clock").foregroundColor(color).accessibilityLabel("Отправляется")
-            case .sent: Image(systemName: "checkmark").foregroundColor(color).accessibilityLabel("Отправлено")
-            case .delivered: Image(systemName: "checkmark.circle").foregroundColor(color).accessibilityLabel("Доставлено")
-            case .read: Image(systemName: "checkmark.circle.fill").foregroundColor(color).accessibilityLabel("Прочитано")
+            default:
+                let (system, label) = status == .sending ? ("clock", "Отправляется") : status == .sent ? ("checkmark", "Отправлено") : status == .delivered ? ("checkmark.circle", "Доставлено") : ("checkmark.circle.fill", "Прочитано")
+                MotionIcon(name: "status", play: .status(status), tint: color, size: 15, system: system).accessibilityElement().accessibilityLabel(label)
             }
         }
         .font(.system(size: 11, weight: .semibold))

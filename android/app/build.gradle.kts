@@ -80,4 +80,5 @@ dependencies {
     androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
     implementation("io.getstream:stream-webrtc-android:1.3.10")
     implementation("dev.chrisbanes.haze:haze:0.7.3")
+    implementation("com.airbnb.android:lottie-compose:6.4.1")
 }

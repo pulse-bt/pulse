@@ -126,7 +126,7 @@ struct WideButton: View {
         Button(action: run) {
             Group { if busy { ProgressView().tint(soft ? .brand : .white) } else { Text(title).font(.headline) } }
                 .foregroundColor(danger && soft ? .danger : soft ? .brand : .white).frame(maxWidth: .infinity).frame(minHeight: 54)
-                .background(soft ? Color.card : danger ? Color(UIColor(hex: 0xB3382F)) : Color.brandFill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .background(soft ? Color.card : danger ? Color(UIColor(hex: 0xB3382F)) : Color.brandFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
         .buttonStyle(.plain).disabled(busy)
     }

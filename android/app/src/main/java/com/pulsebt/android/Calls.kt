@@ -696,7 +696,7 @@ fun CallScreen(store: ChatStore, answerNow: Boolean, onAnswered: () -> Unit) {
         if (video == null) shown = true else if (shown && !reader) { delay(4_000); shown = false }
     }
 
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(lerp(tone.fill, Color.Black, 0.55f), Color(0xFF1A191F)))).clickable(remember { MutableInteractionSource() }, null, enabled = video != null, onClickLabel = "Показать или убрать кнопки") { shown = !shown }) {
+    Box(Modifier.fillMaxSize().background(lerp(tone.fill, Color(0xFF1A191F), 0.72f)).clickable(remember { MutableInteractionSource() }, null, enabled = video != null, onClickLabel = "Показать или убрать кнопки") { shown = !shown }) {
         if (video != null) Surface(video, Modifier.fillMaxSize())
         if (panel) {
             if (video != null) {

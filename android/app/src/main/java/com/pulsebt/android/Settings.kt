@@ -137,7 +137,7 @@ private fun SubPage(title: String, onBack: () -> Unit, content: @Composable Colu
         Row(Modifier.statusBarsPadding().padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             GlassIcon(Icons.AutoMirrored.Rounded.ArrowBack, "Назад", onClick = onBack)
             Row(Modifier.height(46.dp).glass(CircleShape).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -156,6 +156,7 @@ private fun Main(store: ChatStore, theme: String, version: String, onTheme: (Str
     val context = LocalContext.current
     val auth = store.auth
     val signedIn = auth.isAuthenticated.value
+    var walls by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var restoring by remember { mutableStateOf(false) }
@@ -173,11 +174,11 @@ private fun Main(store: ChatStore, theme: String, version: String, onTheme: (Str
         if (signedIn) {
             Section("Звонки")
             CardGroup {
-                SwitchRow("Принимать звонки", Icons.Outlined.Call, Pref.on(Pref.CALLS)) { Pref.set(Pref.CALLS, it) }
+                SwitchRow("Принимать звонки", Icons.Outlined.Call, Pref.on(Pref.CALLS), moving = { Turning("call", !Pref.on(Pref.CALLS), null, soft.ink) }) { Pref.set(Pref.CALLS, it) }
                 if (Pref.on(Pref.CALLS)) {
                     SwitchRow("Ждать звонки в фоне", Icons.Outlined.Bedtime, Calls.background, if (Calls.background) "Включено. Тратит батарею" else "Выключено") { if (it) warning = true else Calls.background = false }
                     if (Calls.background) SwitchRow("Выключать при низком заряде", Icons.Outlined.BatteryAlert, Pref.on(Pref.LOW), "Когда останется меньше 20%") { Pref.set(Pref.LOW, it) }
-                    SwitchRow("Скрывать мой IP", Icons.Outlined.VisibilityOff, Pref.on(Pref.HIDE), "Звонок пойдёт через сервер Pulse") { Pref.set(Pref.HIDE, it) }
+                    SwitchRow("Скрывать мой IP", Icons.Outlined.VisibilityOff, Pref.on(Pref.HIDE), "Звонок пойдёт через сервер Pulse", moving = { Turning("eye", Pref.on(Pref.HIDE), null, soft.ink) }) { Pref.set(Pref.HIDE, it) }
                     ChoiceRow("Кто может звонить", Icons.Outlined.People, Pref.who, listOf("all" to "Все", "chats" to "Мои чаты", "nobody" to "Никто")) { Pref.who = it }
                 }
             }
@@ -193,10 +194,11 @@ private fun Main(store: ChatStore, theme: String, version: String, onTheme: (Str
         Section("Вид")
         CardGroup {
             ChoiceRow("Тема", Icons.Outlined.DarkMode, theme, listOf("system" to "Системная", "light" to "Светлая", "dark" to "Тёмная"), onTheme)
+            CardRow("Фон чатов", Icons.Outlined.Wallpaper, onClick = { walls = true }) { Arrow() }
             SwitchRow("Меньше движения", Icons.Outlined.Air, Pref.on(Pref.CALM), "Анимации почти выключатся") { Pref.set(Pref.CALM, it) }
         }
         Section("Уведомления")
-        CardGroup { SwitchRow("Звук", Icons.Outlined.Notifications, store.my.sound.value) { store.my.changeSound(it) } }
+        CardGroup { SwitchRow("Звук", Icons.Outlined.Notifications, store.my.sound.value, moving = { Turning("bell", !store.my.sound.value, null, soft.ink) }) { store.my.changeSound(it) } }
         Section("Безопасность")
         CardGroup {
             SwitchRow("Вход по отпечатку", Icons.Outlined.Fingerprint, Pref.on(Pref.LOCK), if (AppLock.possible(context)) "Или по коду телефона" else "Сначала поставь на телефон код или отпечаток", AppLock.possible(context) && Build.VERSION.SDK_INT >= 28) { on ->
@@ -227,6 +229,7 @@ private fun Main(store: ChatStore, theme: String, version: String, onTheme: (Str
         Text("Pulse $version", Modifier.fillMaxWidth(), color = soft.quiet, fontSize = 13.sp, textAlign = TextAlign.Center)
     }
 
+    if (walls) WallSheet(null, store.myTone) { walls = false }
     if (warning) ModalBottomSheet({ warning = false }, containerColor = soft.paper) {
         Column(Modifier.padding(horizontal = 22.dp).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("Ждать звонки в фоне", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
@@ -330,7 +333,7 @@ private fun ProxySheet(start: ProxyServer, onClose: () -> Unit) {
                 ProxyServer.kinds.forEach { kind ->
                     val on = proxy.kind == kind
                     Box(Modifier.weight(1f).height(42.dp).clip(CircleShape).background(if (on) BrandFill else Color.Transparent).clickable { proxy = proxy.copy(kind = kind) }, contentAlignment = Alignment.Center) {
-                        Text(kind.uppercase(), color = if (on) Color.White else soft.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(kind.uppercase(), color = if (on) Color.White else soft.ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }

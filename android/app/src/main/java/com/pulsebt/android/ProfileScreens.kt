@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Verified
@@ -66,6 +67,7 @@ fun PersonSheet(store: ChatStore, user: String, onMessage: () -> Unit, onClose: 
     val tone = store.tone(user)
     val muted = store.isMuted(user)
     val blocked = store.isBlocked(user)
+    var walls by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     LaunchedEffect(user) { store.withPeer(user, refresh = true) }
     val call = rememberCaller(user)
@@ -99,6 +101,7 @@ fun PersonSheet(store: ChatStore, user: String, onMessage: () -> Unit, onClose: 
                 if (!person?.extraNames.isNullOrEmpty()) Field("Другие имена", person!!.extraNames.joinToString { "@$it" })
             }
             CardGroup {
+                CardRow("Фон чата", Icons.Outlined.Wallpaper, onClick = { walls = true })
                 if (!store.messages[user].isNullOrEmpty()) CardRow("Очистить переписку", Icons.Outlined.DeleteSweep, soft.danger, { clearing = true })
                 CardRow(if (blocked) "Разблокировать" else "Заблокировать", Icons.Outlined.Block, if (blocked) soft.ink else soft.danger, { store.setBlocked(user, !blocked) })
             }
@@ -109,6 +112,7 @@ fun PersonSheet(store: ChatStore, user: String, onMessage: () -> Unit, onClose: 
         }
     }
     card?.let { BadgeCard(it) { card = null } }
+    if (walls) WallSheet(user, store.tone(user)) { walls = false }
     if (clearing) {
         AlertDialog(
             onDismissRequest = { clearing = false }, title = { Text("Очистить переписку?") }, text = { Text("Она исчезнет с этого телефона.") },
@@ -121,7 +125,7 @@ fun PersonSheet(store: ChatStore, user: String, onMessage: () -> Unit, onClose: 
 @Composable
 private fun RowScope.ActionTile(title: String, icon: ImageVector, tone: Tone, onClick: () -> Unit) {
     Column(
-        Modifier.weight(1f).height(70.dp).clip(RoundedCornerShape(22.dp)).background(tone.wash).clickable(onClick = onClick),
+        Modifier.weight(1f).height(70.dp).clip(RoundedCornerShape(20.dp)).background(tone.wash).clickable(onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
     ) {
         Icon(icon, null, tint = tone.text())
@@ -131,7 +135,7 @@ private fun RowScope.ActionTile(title: String, icon: ImageVector, tone: Tone, on
 
 @Composable
 private fun Field(title: String, value: String, onClick: (() -> Unit)? = null) {
-    Column(Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = 18.dp, vertical = 9.dp)) {
+    Column(Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = 18.dp, vertical = 8.dp)) {
         Text(title, color = LocalSoft.current.quiet, fontSize = 13.sp)
         Text(value, fontSize = 16.sp)
     }
@@ -191,7 +195,7 @@ private fun ExtraNames(names: List<String>) {
     var open by remember { mutableStateOf(false) }
     CardGroup {
         Row(
-            Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 18.dp, vertical = 9.dp),
+            Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 18.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Icon(Icons.Outlined.AlternateEmail, null, Modifier.size(22.dp))
@@ -310,7 +314,7 @@ fun AuthScreen(store: ChatStore) {
                 SoftField(name, { name = it }, "Имя")
             }
         }
-        if (auth.statusMessage.value.isNotEmpty()) Text(auth.statusMessage.value, color = soft.danger, fontSize = 14.sp)
+        if (auth.statusMessage.value.isNotEmpty()) Text(auth.statusMessage.value, color = soft.danger, fontSize = 15.sp)
         BigButton(if (auth.isLoading.value) "Подключаемся…" else if (codeStep) "Подтвердить" else if (registering || resetting) "Получить код" else "Войти", ready && !auth.isLoading.value) {
             when {
                 codeStep && resetting -> auth.resetPassword(mail, code, password) { auth.login(mail, password, store::signedIn) }

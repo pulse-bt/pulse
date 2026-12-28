@@ -110,6 +110,14 @@ class ChatTest {
         wait("большой файл скачан") { store.isHere(back("file")!!) }
         assertArrayEquals(big.readBytes(), store.mediaFile(main { back("file")!!.id }).readBytes())
 
+        // Every vector animation opens, and a chat keeps its own background
+        app.assets.list("motion")!!.forEach { assertNotNull("Анимация $it", main { Motion.load(app, it.removeSuffix(".json"), androidx.compose.ui.graphics.Color.Red, androidx.compose.ui.graphics.Color.White) }) }
+        main {
+            Walls.set(app, bot, Wall("faces"))
+            assertEquals("faces", Walls.of(app, bot).kind)
+            assertEquals("tone", Walls.of(app, "other").kind)
+        }
+
         // Polls, votes, pins and links
         main { store.sendPoll(bot, "Куда идём?", listOf("В кино", "В парк")) }
         wait("опрос назад") { back("poll")?.options?.size == 2 }

@@ -55,7 +55,7 @@ struct AuthView: View {
                         else { Text(codeStep ? (resetting ? "Сменить пароль" : "Подтвердить") : resetting ? "Прислать код" : registering ? "Получить код" : "Войти").font(.headline) }
                     }
                     .foregroundColor(.white).frame(maxWidth: .infinity).frame(height: 54)
-                    .background(Color.brandFill.opacity(ready ? 1 : 0.45), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .background(Color.brandFill.opacity(ready ? 1 : 0.45), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 }
                 .disabled(!ready || auth.isLoading).padding(.top, 6)
 

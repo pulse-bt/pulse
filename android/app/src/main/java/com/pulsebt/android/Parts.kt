@@ -29,12 +29,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.rounded.Error
-import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -42,6 +39,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
@@ -182,6 +180,12 @@ fun GlassIcon(icon: ImageVector, label: String, tint: Color? = null, onClick: ()
     }
 }
 
+/** The same circle with a moving icon in it */
+@Composable
+fun GlassButton(label: String, tint: Color? = null, onClick: () -> Unit, icon: @Composable (Color) -> Unit) {
+    Box(Modifier.size(46.dp).glass(CircleShape, tint).clickable(onClickLabel = label, onClick = onClick), contentAlignment = Alignment.Center) { icon(tint ?: LocalSoft.current.ink) }
+}
+
 @Composable
 fun FilledIcon(icon: ImageVector, label: String, tone: Tone, modifier: Modifier = Modifier) {
     Box(modifier.size(46.dp).background(tone.fill, CircleShape), contentAlignment = Alignment.Center) {
@@ -192,14 +196,14 @@ fun FilledIcon(icon: ImageVector, label: String, tone: Tone, modifier: Modifier 
 @Composable
 fun StatusMark(status: Status, color: Color) {
     val soft = LocalSoft.current
-    val (icon, label) = when (status) {
-        Status.FAILED -> Icons.Rounded.Error to "Не доставлено"
-        Status.SENDING -> Icons.Outlined.Schedule to "Отправляется"
-        Status.SENT -> Icons.Rounded.Check to "Отправлено"
-        Status.DELIVERED -> Icons.Outlined.CheckCircle to "Доставлено"
-        Status.READ -> Icons.Rounded.CheckCircle to "Прочитано"
+    val label = when (status) {
+        Status.FAILED -> return Icon(Icons.Rounded.Error, "Не доставлено", Modifier.size(14.dp), tint = soft.danger)
+        Status.SENDING -> "Отправляется"
+        Status.SENT -> "Отправлено"
+        Status.DELIVERED -> "Доставлено"
+        Status.READ -> "Прочитано"
     }
-    Icon(icon, label, Modifier.size(14.dp), tint = if (status == Status.FAILED) soft.danger else color)
+    StatusMotion(status, label, color, 15.dp)
 }
 
 @Composable
@@ -213,7 +217,7 @@ fun SoftField(
         visualTransformation = visual, cursorBrush = SolidColor(soft.brand),
         textStyle = LocalTextStyle.current.copy(color = soft.ink, fontSize = 17.sp)
     ) { field ->
-        Box(Modifier.background(soft.card, RoundedCornerShape(18.dp)).padding(horizontal = 18.dp, vertical = 16.dp)) {
+        Box(Modifier.background(soft.card, RoundedCornerShape(20.dp)).padding(horizontal = 18.dp, vertical = 16.dp)) {
             if (value.isEmpty()) Text(hint, color = soft.quiet, fontSize = 17.sp, maxLines = 1)
             field()
         }
@@ -226,7 +230,7 @@ fun BigButton(text: String, enabled: Boolean = true, soft: Boolean = false, dang
     val fill = if (soft) theme.card else if (danger) Color(0xFFB3382F) else BrandFill
     val ink = if (!soft) Color.White else if (danger) theme.danger else theme.brand
     Box(
-        Modifier.fillMaxWidth().heightIn(min = 54.dp).clip(RoundedCornerShape(18.dp))
+        Modifier.fillMaxWidth().heightIn(min = 54.dp).clip(RoundedCornerShape(20.dp))
             .background(fill.copy(alpha = if (enabled) 1f else 0.45f)).clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) { Text(text, color = ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) }
@@ -238,13 +242,13 @@ fun CardGroup(content: @Composable () -> Unit) {
 }
 
 @Composable
-fun CardRow(title: String, icon: ImageVector, color: Color = LocalSoft.current.ink, onClick: (() -> Unit)? = null, note: String? = null, end: @Composable RowScope.() -> Unit = {}) {
+fun CardRow(title: String, icon: ImageVector, color: Color = LocalSoft.current.ink, onClick: (() -> Unit)? = null, note: String? = null, moving: (@Composable () -> Unit)? = null, end: @Composable RowScope.() -> Unit = {}) {
     Row(
         Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .heightIn(min = 52.dp).padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Icon(icon, null, Modifier.size(22.dp), tint = color)
+        if (moving != null) CompositionLocalProvider(LocalGap provides LocalSoft.current.card, content = moving) else Icon(icon, null, Modifier.size(22.dp), tint = color)
         Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
             Text(title, color = color, fontSize = 16.sp)
             if (note != null) Text(note, color = LocalSoft.current.quiet, fontSize = 13.sp, lineHeight = 17.sp)
@@ -254,8 +258,8 @@ fun CardRow(title: String, icon: ImageVector, color: Color = LocalSoft.current.i
 }
 
 @Composable
-fun SwitchRow(title: String, icon: ImageVector, on: Boolean, note: String? = null, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-    CardRow(title, icon, onClick = if (enabled) ({ onChange(!on) }) else null, note = note) { Switch(on, { onChange(it) }, enabled = enabled) }
+fun SwitchRow(title: String, icon: ImageVector, on: Boolean, note: String? = null, enabled: Boolean = true, moving: (@Composable () -> Unit)? = null, onChange: (Boolean) -> Unit) {
+    CardRow(title, icon, onClick = if (enabled) ({ onChange(!on) }) else null, note = note, moving = moving) { Switch(on, { onChange(it) }, enabled = enabled) }
 }
 
 @Composable
@@ -276,7 +280,7 @@ fun ColorDot(hex: String, selected: Boolean, label: String, onClick: () -> Unit)
     val color = Tone.color(hex)
     Box(
         Modifier.size(48.dp).clip(CircleShape).clickable(onClickLabel = label, onClick = onClick)
-            .then(if (selected) Modifier.border(2.dp, color, CircleShape) else Modifier).padding(5.dp).background(color, CircleShape),
+            .then(if (selected) Modifier.border(2.dp, color, CircleShape) else Modifier).padding(6.dp).background(color, CircleShape),
         contentAlignment = Alignment.Center
     ) { if (selected) Icon(Icons.Rounded.Check, "Выбран", tint = Color.White) }
 }

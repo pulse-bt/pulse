@@ -15,6 +15,7 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material3.DropdownMenu
@@ -108,6 +109,7 @@ fun GroupSheet(store: ChatStore, key: String, onGallery: () -> Unit, onClose: ()
     val room = store.room(key) ?: return
     val admin = store.isAdmin(key)
     val muted = store.isMuted(key)
+    var walls by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var title by remember { mutableStateOf(room.title) }
     var adding by remember { mutableStateOf(false) }
@@ -141,6 +143,7 @@ fun GroupSheet(store: ChatStore, key: String, onGallery: () -> Unit, onClose: ()
                 CardRow("Добавить людей", Icons.Outlined.PersonAdd, onClick = { adding = true })
             }
             CardRow("Фото, видео и файлы", Icons.Outlined.PhotoLibrary, onClick = onGallery)
+            CardRow("Фон чата", Icons.Outlined.Wallpaper, onClick = { walls = true })
             CardRow(if (muted) "Включить звук" else "Без звука", if (muted) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff, onClick = { store.setMuted(key, !muted) })
         }
         if (!room.left) {
@@ -154,7 +157,7 @@ fun GroupSheet(store: ChatStore, key: String, onGallery: () -> Unit, onClose: ()
                     ) {
                         Avatar(store.name(user), if (me) store.myTone else store.tone(user), if (me) store.myPhoto else store.people[user]?.photo, 40.dp)
                         Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(store.name(user), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 store.people[user]?.badge?.let { BadgeView(it, 16.dp) }
                             }
@@ -172,6 +175,7 @@ fun GroupSheet(store: ChatStore, key: String, onGallery: () -> Unit, onClose: ()
             CardGroup { CardRow("Выйти из группы", Icons.AutoMirrored.Outlined.Logout, soft.danger, { leaving = true }) }
         }
     }
+    if (walls) WallSheet(key, store.tone(key)) { walls = false }
     if (leaving) Ask("Выйти из группы?", "Новые сообщения приходить перестанут, старые останутся.", "Выйти", { leaving = false }) { store.leaveGroup(key); onClose() }
 }
 
@@ -198,13 +202,13 @@ fun PollBody(store: ChatStore, chat: String, msg: OnlineMessage, main: Color, qu
             Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(main.copy(alpha = 0.07f))
                     .drawBehind { if (total > 0) drawRect(main.copy(alpha = 0.13f), size = Size(size.width * who.size / total, size.height)) }
-                    .clickable { store.vote(chat, msg, i) }.heightIn(min = 46.dp).padding(horizontal = 10.dp, vertical = 9.dp),
+                    .clickable { store.vote(chat, msg, i) }.heightIn(min = 46.dp).padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.Center
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(if (msg.votes["me"] == i) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked, if (msg.votes["me"] == i) "Твой голос" else null, Modifier.size(18.dp), tint = main)
                     Text(option, Modifier.weight(1f), color = main, fontSize = 15.sp, lineHeight = 19.sp)
-                    if (total > 0) Text("${who.size}", color = main, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    if (total > 0) Text("${who.size}", color = main, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 }
                 if (who.isNotEmpty()) Text(who.joinToString { if (it == "me") "ты" else store.name(it) }, Modifier.padding(start = 26.dp), color = quiet, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2)
             }
@@ -220,7 +224,7 @@ fun GallerySheet(store: ChatStore, chat: String, onOpen: (OnlineMessage) -> Unit
     val web = LocalUriHandler.current
     var tab by remember { mutableIntStateOf(0) }
     @Composable fun Empty(text: String) = Text(text, Modifier.fillMaxWidth().padding(vertical = 60.dp), color = soft.quiet, textAlign = TextAlign.Center)
-    @Composable fun Line(title: String, detail: String, onClick: () -> Unit) = Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(soft.card).clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 11.dp)) {
+    @Composable fun Line(title: String, detail: String, onClick: () -> Unit) = Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(soft.card).clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp)) {
         Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(detail, color = soft.quiet, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -228,7 +232,7 @@ fun GallerySheet(store: ChatStore, chat: String, onOpen: (OnlineMessage) -> Unit
     Row(Modifier.fillMaxWidth().background(soft.card, CircleShape).padding(4.dp)) {
         listOf("Медиа", "Файлы", "Ссылки").forEachIndexed { i, name ->
             Box(Modifier.weight(1f).height(42.dp).clip(CircleShape).background(if (tab == i) BrandFill else Color.Transparent).clickable { tab = i }, contentAlignment = Alignment.Center) {
-                Text(name, color = if (tab == i) Color.White else soft.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text(name, color = if (tab == i) Color.White else soft.ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             }
         }
     }
@@ -239,7 +243,7 @@ fun GallerySheet(store: ChatStore, chat: String, onOpen: (OnlineMessage) -> Unit
             media.chunked(3).forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     row.forEach { msg ->
-                        Box(Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(soft.card).clickable { onOpen(msg) }, contentAlignment = Alignment.Center) {
+                        Box(Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(soft.card).clickable { onOpen(msg) }, contentAlignment = Alignment.Center) {
                             val picture = if (msg.kind == "photo") rememberPhoto(store.mediaFile(msg.id)) else msg.preview?.let { Pictures.avatar(it) }
                             if (picture != null) Image(picture, msg.text, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                             if (msg.kind == "video") TransferMark(store.transfers[msg.id], store.isHere(msg), msg.lost)
