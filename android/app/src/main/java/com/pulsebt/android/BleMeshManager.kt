@@ -20,7 +20,7 @@ import java.io.File
 import java.util.UUID
 
 @SuppressLint("MissingPermission")
-class BleMeshManager(private val context: Context) {
+class BleMeshManager(private val context: Context, val crypto: CryptoHelper) {
 
     companion object {
         val SERVICE_UUID: UUID = UUID.fromString("A1B2C3D4-E5F6-47A8-9B0C-1D2E3F4A5B6C")
@@ -36,7 +36,6 @@ class BleMeshManager(private val context: Context) {
     val myUsername = mutableStateOf(prefs.getString("username", "") ?: "")
     val myBio = mutableStateOf(prefs.getString("bio", "") ?: "")
     val myAvatar = mutableStateOf(prefs.getString("avatar", "🤖") ?: "🤖")
-    val useMaterialYou = mutableStateOf(prefs.getBoolean("material_you", false))
     val encryptionKey = mutableStateOf(prefs.getString("enc_key", "") ?: "")
     val defaultTTL = mutableStateOf(TTLOption.OFF)
     val isDiscoverable = mutableStateOf(true)
@@ -47,7 +46,7 @@ class BleMeshManager(private val context: Context) {
     val stories = mutableStateListOf<PulseStory>()
     val soundEnabled = mutableStateOf(prefs.getBoolean("sound", true))
 
-    val crypto = CryptoHelper()
+    private var started = false
     private val bleChunker = BLEChunker()
     private val ecdhPeers = mutableSetOf<String>()
     private val historyFile = File(context.filesDir, "pulse_history.json")
@@ -181,9 +180,9 @@ class BleMeshManager(private val context: Context) {
         syncNfcProfile()
     }
 
-    fun setMaterialYou(enabled: Boolean) {
-        useMaterialYou.value = enabled
-        prefs.edit().putBoolean("material_you", enabled).apply()
+    fun setSound(enabled: Boolean) {
+        soundEnabled.value = enabled
+        prefs.edit().putBoolean("sound", enabled).apply()
     }
 
     fun setEncryptionKey(key: String) {
@@ -198,13 +197,18 @@ class BleMeshManager(private val context: Context) {
     }
 
     fun startBle() {
-        if (adapter == null || !adapter.isEnabled) return
-        startGattServer()
-        startAdvertising()
-        startScanning()
+        if (started || adapter == null || !adapter.isEnabled) return
+        try {
+            startGattServer()
+            startAdvertising()
+            startScanning()
+            started = true
+        } catch (_: SecurityException) { // Bluetooth was not allowed: online chats work without it
+        }
     }
 
     fun stopBle() {
+        started = false
         try {
             adapter?.bluetoothLeScanner?.stopScan(scanCallback)
             adapter?.bluetoothLeAdvertiser?.stopAdvertising(advertiseCallback)
@@ -479,6 +483,7 @@ class BleMeshManager(private val context: Context) {
         messagesByChat[chatId] = emptyList()
         val idx = rooms.indexOfFirst { it.id == chatId }
         if (idx >= 0) rooms[idx] = rooms[idx].copy(lastMessageText = "Чат очищен")
+        saveHistory()
     }
 
     fun sendText(text: String, chatId: String, ttl: TTLOption = defaultTTL.value) {
@@ -645,6 +650,7 @@ class BleMeshManager(private val context: Context) {
             val filtered = list.filter { it.expiresAt == null || it.expiresAt > now }
             if (filtered.size != list.size) {
                 messagesByChat[key] = filtered
+                saveHistory()
             }
         }
     }

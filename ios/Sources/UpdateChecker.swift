@@ -5,7 +5,7 @@ final class UpdateChecker: ObservableObject {
     @Published var availableVersion: String?
     @Published var releaseURL: URL?
 
-    private let repoAPI = URL(string: "https://api.github.com/repos/zajnudinovabdulmazid-code/pulse-bt-messenger/releases/latest")!
+    private let repoAPI = URL(string: "https://api.github.com/repos/pulse-bt/pulse/releases/latest")!
 
     func checkSilently() {
         var req = URLRequest(url: repoAPI)

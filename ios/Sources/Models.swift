@@ -24,8 +24,21 @@ enum TransportType: String, Codable {
 }
 
 enum DeliveryStatus: String, Codable {
+    case failed
     case sending
+    case sent
     case delivered
+    case read
+
+    var rank: Int {
+        switch self {
+        case .failed: return 0
+        case .sending: return 1
+        case .sent: return 2
+        case .delivered: return 3
+        case .read: return 4
+        }
+    }
 }
 
 enum TTLOption: Int, CaseIterable, Identifiable, Codable {
@@ -63,7 +76,7 @@ struct ChatMessage: Identifiable, Hashable, Codable {
     let chatId: String
     let senderId: String
     let senderName: String
-    let text: String
+    var text: String
     let imageData: Data?
     var audioData: Data? = nil
     let timestamp: Date
@@ -71,6 +84,20 @@ struct ChatMessage: Identifiable, Hashable, Codable {
     var status: DeliveryStatus
     let ttlSeconds: Int
     var expiresAt: Date?
+    // Optional, so history saved by older versions still loads
+    var replyToId: String? = nil
+    var replyText: String? = nil
+    var forwardedFrom: String? = nil
+    var edited: Bool? = nil
+    var reactions: [String: String]? = nil
+    var duration: Double? = nil
+    var waveform: [Int]? = nil
+    var kind: String? = nil      // video, circle, file, sticker; nil for text, photos and voice
+    var file: MediaInfo? = nil
+    var preview: Data? = nil     // small JPEG
+    var sticker: Int? = nil
+    var ready: Bool? = nil       // mine: uploaded, theirs: downloaded
+    var lost: Bool? = nil        // the server no longer keeps the file
 }
 
 struct ChatRoom: Identifiable, Hashable, Codable {
@@ -82,6 +109,9 @@ struct ChatRoom: Identifiable, Hashable, Codable {
     var lastMessageText: String
     var lastMessageDate: Date
     var supportsPhotos: Bool
+    var unread: Int? = nil
+    var pinned: Bool? = nil
+    var draft: String? = nil
 }
 
 struct PulseStory: Identifiable, Hashable, Codable {

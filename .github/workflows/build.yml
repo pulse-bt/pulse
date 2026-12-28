@@ -1,8 +1,9 @@
-name: Build Pulse (iOS IPA & Android APK)
+name: Build
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main ]
+    paths: [ "ios/**", "android/**", ".github/workflows/build.yml" ]
   workflow_dispatch:
 
 jobs:
@@ -66,12 +67,21 @@ jobs:
         with:
           gradle-version: 8.7
 
-      - name: Build Debug APK
+      - name: Build signed APK
         working-directory: android
-        run: gradle assembleDebug
+        env:
+          KEY: ${{ secrets.ANDROID_KEYSTORE }}
+          PULSE_KEYSTORE: ${{ runner.temp }}/pulse.p12
+          PULSE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          printf %s "$KEY" | base64 -d > "$PULSE_KEYSTORE"
+          gradle assembleRelease
+          rm -f "$PULSE_KEYSTORE"
+          mv app/build/outputs/apk/release/app-release.apk Pulse-Android.apk
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs Pulse-Android.apk
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: Pulse-Android-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/Pulse-Android.apk

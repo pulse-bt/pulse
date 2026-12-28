@@ -1,164 +1,233 @@
 package com.pulsebt.android
 
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import okhttp3.*
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
-data class RemoteUser(
-    val username: String,
-    val displayName: String,
-    val bio: String,
-    val verified: Boolean,
-    val isOnline: Boolean,
-    val extraUsernames: List<String> = emptyList()
-)
+/** A string that is really there: not missing, not null, not empty. */
+fun JSONObject.str(key: String): String? = if (isNull(key)) null else optString(key).ifEmpty { null }
 
-class OnlineRelayManager {
-    private val httpBase = "http://89.127.220.58:8080"
-    private val wsUrl = "ws://89.127.220.58:8080/ws"
+class RemoteUser(val json: JSONObject) {
+    val username: String = json.optString("username")
+    val name: String = json.str("display_name") ?: "@$username"
+    val bio: String = json.str("bio") ?: ""
+    val photo: String? = json.str("avatar_photo")
+    val verified: Boolean = json.optBoolean("verified")
+    val online: Boolean = json.optBoolean("is_online")
+    val lastSeen: Long = json.optLong("last_seen")
+    val publicKey: String? = json.str("public_key")
+    val color: String? = json.str("color")
+    val proto: Int = json.optInt("proto", 1)
+    val extraNames: List<String> = json.optJSONArray("extra_usernames")?.let { a -> List(a.length()) { a.optString(it) } } ?: emptyList()
+
+    val status: String
+        get() {
+            if (online) return "в сети"
+            if (lastSeen <= 0) return "был(а) недавно"
+            if (System.currentTimeMillis() - lastSeen < 60_000) return "был(а) только что"
+            return "был(а) " + (if (When.isToday(lastSeen)) "сегодня" else When.short(lastSeen)) + " в " + When.time(lastSeen)
+        }
+}
+
+enum class SendResult { STORED, REJECTED, OFFLINE }
+
+/**
+ * Connection to the Pulse server. Everything here runs on the main thread.
+ * A message stays on the server until [acknowledge] is called for it.
+ */
+class OnlineRelayManager(private val token: () -> String?) {
+    companion object {
+        const val HTTP = "https://pulsebt-chat.duckdns.org"
+        private const val WS = "wss://pulsebt-chat.duckdns.org/ws"
+        fun clean(name: String): String = name.trim(' ', '@').lowercase()
+    }
+
+    private val main = Handler(Looper.getMainLooper())
     private val client = OkHttpClient.Builder()
-        .pingInterval(25, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
-    private var webSocket: WebSocket? = null
-    private val _isConnected = MutableStateFlow(false)
-    val isConnected: StateFlow<Boolean> = _isConnected
+    var isConnected by mutableStateOf(false)
+        private set
+    var searchResults by mutableStateOf<List<RemoteUser>>(emptyList())
+        private set
 
-    private val _searchResults = MutableStateFlow<List<RemoteUser>>(emptyList())
-    val searchResults: StateFlow<List<RemoteUser>> = _searchResults
+    var onConnected: () -> Unit = {}
+    var onMessage: (id: String, from: String, payload: String) -> Unit = { _, _, _ -> }
+    var onDelivered: (String) -> Unit = {}
+    /** The recipient did not appear for a week and the server gave up */
+    var onUndelivered: (String) -> Unit = {}
+    var onTyping: (String) -> Unit = {}
+    var onSessionEnded: () -> Unit = {}
 
-    var onMessageReceived: ((id: String, fromUser: String, payload: String) -> Unit)? = null
+    private var wanted = false
+    private var socket: WebSocket? = null
+    private var delay = 2_000L
+    private var search: Call? = null
+    private val reopen = Runnable { if (wanted) open() }
 
-    private var currentToken: String = ""
+    fun connect() {
+        wanted = true
+        delay = 2_000L
+        open()
+    }
 
-    fun connect(jwtToken: String) {
-        if (jwtToken.isBlank()) return
-        currentToken = jwtToken
-        webSocket?.close(1000, "reconnect")
-        val req = Request.Builder().url(wsUrl).build()
-        webSocket = client.newWebSocket(req, object : WebSocketListener() {
-            override fun onOpen(ws: WebSocket, response: Response) {
-                val authObj = JSONObject().put("type", "auth").put("token", jwtToken)
-                ws.send(authObj.toString())
-                pullPendingMessages()
+    fun reconnectIfNeeded() {
+        if (wanted && !isConnected) connect()
+    }
+
+    fun disconnect() {
+        wanted = false
+        close()
+        searchResults = emptyList()
+    }
+
+    private fun close() {
+        main.removeCallbacks(reopen)
+        val old = socket
+        socket = null // events of the old socket are ignored from here on
+        old?.cancel()
+        isConnected = false
+    }
+
+    private fun open() {
+        close()
+        val jwt = token() ?: return
+        socket = client.newWebSocket(Request.Builder().url(WS).build(), object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send(JSONObject().put("type", "auth").put("token", jwt).put("ack", 1).put("fail", 1).toString())
             }
 
-            override fun onMessage(ws: WebSocket, text: String) {
-                try {
-                    val json = JSONObject(text)
-                    when (json.optString("type")) {
-                        "auth_ok" -> _isConnected.value = true
-                        "msg" -> {
-                            val id = json.optString("id")
-                            val from = json.optString("from")
-                            val payload = json.optString("payload")
-                            if (from.isNotEmpty() && payload.isNotEmpty()) {
-                                onMessageReceived?.invoke(id, from, payload)
-                            }
-                        }
-                    }
-                } catch (_: Exception) {}
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val json = try { JSONObject(text) } catch (_: Exception) { return }
+                main.post { if (webSocket === socket) handle(json) }
             }
 
-            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                _isConnected.value = false
-            }
-
-            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                _isConnected.value = false
-            }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = lost(webSocket)
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = lost(webSocket)
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = lost(webSocket)
         })
     }
 
-    fun pullPendingMessages() {
-        if (currentToken.isBlank()) return
-        val req = Request.Builder()
-            .url("$httpBase/api/messages/pending")
-            .header("Authorization", "Bearer $currentToken")
-            .get()
-            .build()
-        client.newCall(req).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {}
-            override fun onResponse(call: Call, response: Response) {
-                val body = response.body?.string() ?: return
-                try {
-                    val arr = JSONArray(body)
-                    for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
-                        onMessageReceived?.invoke(o.optString("id"), o.optString("from"), o.optString("payload"))
-                    }
-                } catch (_: Exception) {}
+    /** Only the current socket may trigger a reconnect, and only one is ever scheduled. */
+    private fun lost(which: WebSocket) {
+        main.post {
+            if (which !== socket) return@post
+            close()
+            if (wanted) {
+                main.postDelayed(reopen, delay)
+                delay = minOf(delay * 2, 30_000L)
             }
-        })
+        }
     }
 
-    fun sendMessage(id: String, toUsername: String, payload: String) {
-        val clean = toUsername.trim().removePrefix("@").lowercase()
-        if (currentToken.isNotBlank()) {
-            val bodyJson = JSONObject().put("id", id).put("to", clean).put("payload", payload).toString()
-            val reqBody = bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType())
-            val req = Request.Builder()
-                .url("$httpBase/api/messages/send")
-                .header("Authorization", "Bearer $currentToken")
-                .post(reqBody)
-                .build()
-            client.newCall(req).enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {}
-                override fun onResponse(call: Call, response: Response) { response.close() }
-            })
-        } else {
-            val obj = JSONObject()
-                .put("type", "msg")
-                .put("id", id)
-                .put("to", clean)
-                .put("payload", payload)
-            webSocket?.send(obj.toString())
+    private fun handle(json: JSONObject) {
+        when (json.optString("type")) {
+            "auth_ok" -> {
+                isConnected = true
+                delay = 2_000L
+                onConnected()
+            }
+            "auth_error" -> {
+                wanted = false
+                close()
+                onSessionEnded()
+            }
+            "msg" -> {
+                val id = json.str("id") ?: return
+                val from = json.str("from") ?: return
+                onMessage(id, from, json.str("payload") ?: return)
+            }
+            "ack" -> {
+                val id = json.str("id") ?: return
+                if (json.optBoolean("delivered")) onDelivered(id) else if (json.optBoolean("failed")) onUndelivered(id)
+            }
+            "typing" -> json.str("from")?.let(onTyping)
+        }
+    }
+
+    fun acknowledge(id: String) {
+        // If this gets lost the server simply sends the message again
+        if (isConnected) socket?.send(JSONObject().put("type", "ack").put("ids", JSONArray().put(id)).toString())
+    }
+
+    fun sendTyping(to: String) {
+        if (isConnected) socket?.send(JSONObject().put("type", "typing").put("to", to).toString())
+    }
+
+    fun sendMessage(id: String, to: String, payload: String, notify: Boolean, done: (SendResult) -> Unit) {
+        val jwt = token() ?: return done(SendResult.OFFLINE)
+        val body = JSONObject().put("id", id).put("to", to).put("payload", payload).put("notify", if (notify) 1 else 0).toString()
+        val req = Request.Builder().url("$HTTP/api/messages/send").header("Authorization", "Bearer $jwt")
+            .post(body.toRequestBody("application/json".toMediaType())).build()
+        call(req) { code, _ ->
+            done(
+                when (code) {
+                    200 -> SendResult.STORED
+                    400, 401, 404, 413 -> SendResult.REJECTED
+                    else -> SendResult.OFFLINE
+                }
+            )
         }
     }
 
     fun searchUsers(query: String) {
-        val q = query.trim().removePrefix("@")
+        search?.cancel()
+        val q = clean(query)
         if (q.isEmpty()) {
-            _searchResults.value = emptyList()
+            searchResults = emptyList()
             return
         }
-        val enc = URLEncoder.encode(q, "UTF-8")
-        val req = Request.Builder().url("$httpBase/api/users/search?q=$enc").get().build()
-        client.newCall(req).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {}
+        val req = Request.Builder().url("$HTTP/api/users/search?q=" + URLEncoder.encode(q, "UTF-8")).build()
+        search = call(req) { code, text ->
+            if (code == 200) searchResults = try {
+                JSONArray(text).let { a -> List(a.length()) { RemoteUser(a.getJSONObject(it)) } }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+    }
+
+    /** `reached` is false when the server could not be asked at all. */
+    fun fetchUser(name: String, done: (user: RemoteUser?, reached: Boolean) -> Unit) {
+        val req = Request.Builder().url("$HTTP/api/user/" + URLEncoder.encode(clean(name), "UTF-8")).build()
+        call(req) { code, text ->
+            val user = if (code == 200) try { RemoteUser(JSONObject(text)) } catch (_: Exception) { null } else null
+            done(user, code == 200 || code == 404)
+        }
+    }
+
+    private fun call(req: Request, done: (code: Int, text: String) -> Unit): Call {
+        val call = client.newCall(req)
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (!call.isCanceled()) main.post { done(0, "") }
+            }
+
             override fun onResponse(call: Call, response: Response) {
-                val body = response.body?.string() ?: return
-                try {
-                    val arr = JSONArray(body)
-                    val list = mutableListOf<RemoteUser>()
-                    for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
-                        val extras = mutableListOf<String>()
-                        val exArr = o.optJSONArray("extra_usernames")
-                        if (exArr != null) {
-                            for (j in 0 until exArr.length()) extras.add(exArr.optString(j))
-                        }
-                        list.add(
-                            RemoteUser(
-                                username = o.optString("username"),
-                                displayName = o.optString("display_name"),
-                                bio = o.optString("bio"),
-                                verified = o.optBoolean("verified", false),
-                                isOnline = o.optBoolean("is_online", false),
-                                extraUsernames = extras
-                            )
-                        )
-                    }
-                    _searchResults.value = list
-                } catch (_: Exception) {}
+                val text = try { response.use { it.body?.string() ?: "" } } catch (_: IOException) { null }
+                if (!call.isCanceled()) main.post { if (text == null) done(0, "") else done(response.code, text) }
             }
         })
+        return call
     }
 }

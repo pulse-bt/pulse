@@ -3,144 +3,129 @@ package com.pulsebt.android
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.util.Base64
 import androidx.compose.runtime.mutableStateOf
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.MessageDigest
-import java.security.SecureRandom
-import javax.crypto.Cipher
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
 
-class AuthManager(private val context: Context) {
+data class SignedIn(val username: String, val name: String, val bio: String, val avatar: String)
+
+class AuthManager(context: Context, private val secure: SecureStore) {
     private val prefs = context.getSharedPreferences("pulse_auth", Context.MODE_PRIVATE)
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val baseUrl = "http://89.127.220.58:8080"
+    private val main = Handler(Looper.getMainLooper())
 
-    val isAuthenticated = mutableStateOf(!prefs.getString("jwt", "").isNullOrEmpty())
+    init {
+        // Older versions kept the session and even the password as plain text
+        prefs.getString("jwt", null)?.takeIf { it.isNotEmpty() }?.let { secure.put("jwt", it.toByteArray()) }
+        prefs.edit().remove("jwt").remove("secret").commit()
+    }
+
+    @Volatile
+    var token: String? = secure.get("jwt")?.let { String(it) }
+        private set
+
+    val isAuthenticated = mutableStateOf(!token.isNullOrEmpty())
     val isOfflineGuest = mutableStateOf(false)
-    val email = mutableStateOf(prefs.getString("email", "") ?: "")
     val statusMessage = mutableStateOf("")
     val isLoading = mutableStateOf(false)
 
-    val token: String? get() = prefs.getString("jwt", null)
+    private fun saveToken(value: String) {
+        token = value
+        secure.put("jwt", value.toByteArray())
+    }
 
     fun continueOffline() {
         isOfflineGuest.value = true
     }
 
-    fun logout() {
+    fun logout(reason: String = "") {
+        token = null
+        secure.remove("jwt")
         prefs.edit().clear().apply()
         isAuthenticated.value = false
         isOfflineGuest.value = false
-        email.value = ""
+        statusMessage.value = reason
     }
 
-    fun sendVerificationCode(targetEmail: String) {
-        isLoading.value = true
-        statusMessage.value = ""
+    fun sendVerificationCode(email: String, onSent: () -> Unit) {
+        run("POST", "/api/send-code", JSONObject().put("email", email)) { onSent() }
+    }
+
+    fun register(email: String, password: String, code: String, username: String, name: String, publicKey: String, onSuccess: (SignedIn) -> Unit) {
+        val body = JSONObject().put("email", email).put("password", password).put("code", code)
+            .put("username", username).put("display_name", name.ifBlank { username }).put("public_key", publicKey)
+        run("POST", "/api/register", body) { signedIn(it, publicKey, onSuccess) }
+    }
+
+    fun login(email: String, password: String, publicKey: String, onSuccess: (SignedIn) -> Unit) {
+        val body = JSONObject().put("email", email).put("password", password).put("public_key", publicKey)
+        run("POST", "/api/login", body) { signedIn(it, publicKey, onSuccess) }
+    }
+
+    private fun signedIn(res: JSONObject, publicKey: String, onSuccess: (SignedIn) -> Unit) {
+        val jwt = res.str("token")
+        val user = res.optJSONObject("user")
+        if (jwt == null || user == null) {
+            statusMessage.value = "Сервер ответил непонятно, попробуй ещё раз"
+            return
+        }
+        saveToken(jwt)
+        prefs.edit().putString("published_key", publicKey).apply()
+        val username = user.str("username") ?: ""
+        onSuccess(SignedIn(username, user.str("display_name") ?: username, user.str("bio") ?: "", user.str("avatar") ?: "🤖"))
+        isAuthenticated.value = true
+    }
+
+    /** Older versions made a new key on every launch, so the server may still hold a dead one. */
+    fun publishKey(publicKey: String) {
+        val jwt = token ?: return
+        if (prefs.getString("published_key", null) == publicKey) return
         Thread {
-            try {
-                val res = postJson("$baseUrl/api/send-code", JSONObject().put("email", targetEmail))
-                mainHandler.post {
-                    isLoading.value = false
-                    statusMessage.value = res.optString("error", "").ifEmpty { "✓ 6-значный код отправлен на $targetEmail" }
-                }
-            } catch (_: Exception) {
-                mainHandler.post { isLoading.value = false; statusMessage.value = "Нет связи с сервером" }
+            val res = request("PUT", "/api/profile", JSONObject().put("public_key", publicKey), jwt)
+            if (res?.optBoolean("ok") == true) prefs.edit().putString("published_key", publicKey).apply()
+        }.start()
+    }
+
+    fun syncProfile(username: String, name: String, bio: String, avatar: String, photo: String?, color: String, done: (String?) -> Unit) {
+        val jwt = token ?: return done("Войди в аккаунт")
+        val body = JSONObject().put("username", username).put("display_name", name).put("bio", bio)
+            .put("avatar", avatar).put("color", color)
+        if (photo != null) body.put("avatar_photo", photo)
+        Thread {
+            val res = request("PUT", "/api/profile", body, jwt)
+            main.post {
+                val error = if (res == null) "Нет связи с сервером" else res.str("error")
+                if (error == null) res?.str("token")?.let { saveToken(it) }
+                done(error)
             }
         }.start()
     }
 
-    fun register(
-        targetEmail: String,
-        password: String,
-        code: String,
-        username: String,
-        displayName: String,
-        publicKey: String,
-        onSuccess: (String, String, String, String) -> Unit
-    ) {
+    private fun run(method: String, path: String, body: JSONObject, onOk: (JSONObject) -> Unit) {
         isLoading.value = true
         statusMessage.value = ""
         Thread {
-            try {
-                val body = JSONObject().apply {
-                    put("email", targetEmail)
-                    put("password", password)
-                    put("code", code)
-                    put("username", username)
-                    put("display_name", displayName.ifBlank { username })
-                    put("public_key", publicKey)
-                }
-                val res = postJson("$baseUrl/api/register", body)
-                mainHandler.post {
-                    isLoading.value = false
-                    val err = res.optString("error", "")
-                    if (err.isNotEmpty()) {
-                        statusMessage.value = err
-                    } else {
-                        val tok = res.optString("token", "")
-                        val u = res.optJSONObject("user")
-                        if (tok.isNotEmpty() && u != null) {
-                            prefs.edit().putString("jwt", tok).putString("email", targetEmail).putString("secret", password).apply()
-                            email.value = targetEmail
-                            isAuthenticated.value = true
-                            onSuccess(u.optString("username"), u.optString("display_name"), u.optString("bio"), u.optString("avatar", "🤖"))
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-                mainHandler.post { isLoading.value = false; statusMessage.value = "Нет связи с сервером" }
+            val res = request(method, path, body, null)
+            main.post {
+                isLoading.value = false
+                val error = if (res == null) "Нет связи с сервером" else res.str("error")
+                if (error != null) statusMessage.value = error else if (res != null) onOk(res)
             }
         }.start()
     }
 
-    fun login(targetEmail: String, password: String, publicKey: String, onSuccess: (String, String, String, String) -> Unit) {
-        isLoading.value = true
-        statusMessage.value = ""
-        Thread {
-            try {
-                val body = JSONObject().apply {
-                    put("email", targetEmail)
-                    put("password", password)
-                    put("public_key", publicKey)
-                }
-                val res = postJson("$baseUrl/api/login", body)
-                mainHandler.post {
-                    isLoading.value = false
-                    val err = res.optString("error", "")
-                    if (err.isNotEmpty()) {
-                        statusMessage.value = err
-                    } else {
-                        val tok = res.optString("token", "")
-                        val u = res.optJSONObject("user")
-                        if (tok.isNotEmpty() && u != null) {
-                            prefs.edit().putString("jwt", tok).putString("email", targetEmail).putString("secret", password).apply()
-                            email.value = targetEmail
-                            isAuthenticated.value = true
-                            onSuccess(u.optString("username"), u.optString("display_name"), u.optString("bio"), u.optString("avatar", "🤖"))
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-                mainHandler.post { isLoading.value = false; statusMessage.value = "Нет связи с сервером" }
-            }
-        }.start()
-    }
-
-    private fun postJson(urlStr: String, body: JSONObject): JSONObject {
-        val conn = URL(urlStr).openConnection() as HttpURLConnection
-        conn.requestMethod = "POST"
+    private fun request(method: String, path: String, body: JSONObject, jwt: String?): JSONObject? = try {
+        val conn = URL(OnlineRelayManager.HTTP + path).openConnection() as HttpURLConnection
+        conn.requestMethod = method
         conn.doOutput = true
-        conn.connectTimeout = 8000
-        conn.readTimeout = 8000
+        conn.connectTimeout = 10_000
+        conn.readTimeout = 20_000
         conn.setRequestProperty("Content-Type", "application/json")
-        conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        if (jwt != null) conn.setRequestProperty("Authorization", "Bearer $jwt")
+        conn.outputStream.use { it.write(body.toString().toByteArray()) }
         val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
-        val text = stream?.bufferedReader()?.use { it.readText() } ?: "{}"
-        return JSONObject(text)
+        JSONObject(stream?.bufferedReader()?.use { it.readText() } ?: "{}")
+    } catch (_: Exception) {
+        null
     }
 }

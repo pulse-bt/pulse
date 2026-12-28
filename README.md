@@ -1,32 +1,33 @@
-# Pulse
+# Pulse – мессенджер для своих
 
-**Pulse** — минималистичный мессенджер для **iOS** и **Android** с собственным сервером (WebSocket + PostgreSQL), Zero-Knowledge шифрованием и чистым интерфейсом в стиле Telegram.
+Полный исходный код мессенджера Pulse: приложения для iPhone и Android и сервер. Сообщения, фото, видео и файлы шифруются на телефоне, сервер их прочитать не может.
 
-> **Статус Bluetooth / офлайн-режима:** развитие офлайн-общения по Bluetooth и NFC временно приостановлено (код сохранён в репозитории). Текущий фокус разработки — онлайн-мессенджер, аккаунты, безопасность и собственный VPS-бэкенд.
-
-## Основные возможности
-
-- **Аккаунты и безопасность**:
-  - Регистрация и вход по **Email + Пароль** с подтверждением через 6-значный код (SMTP).
-  - Хэширование паролей через `scrypt` + соль, JWT-сессии с хранением в **iOS Keychain**.
-  - **Zero-Knowledge облачные бэкапы** — история чатов шифруется в AES-256-GCM прямо на устройстве.
-- **Онлайн-общение**:
-  - Глобальный поиск пользователей по `@юзернейму` и имени.
-  - Мгновенная доставка сообщений по WebSocket + офлайн-очередь в PostgreSQL.
-  - Профили с фото-аватарками / векторными монограммами, описанием и галочкой верификации.
-  - Истории (Stories), фото, голосовые сообщения и таймер самоуничтожения.
-
-## Дизайн
-
-- **iOS** — чистый SwiftUI с векторными SF Symbols, монограммами, выбором темы (**Системная / Светлая / Тёмная**) и нативным **iOS 26 Liquid Glass**.
-- **Android** — Jetpack Compose (Material 3) с тёмной темой и поддержкой **Material You**.
+[![Версия](https://img.shields.io/github/v/release/pulse-bt/pulse?label=версия&color=5865b8)](https://github.com/pulse-bt/pulse/releases)
+[![Сборка](https://github.com/pulse-bt/pulse/actions/workflows/build.yml/badge.svg)](https://github.com/pulse-bt/pulse/actions/workflows/build.yml)
+[![Проверка](https://github.com/pulse-bt/pulse/actions/workflows/test.yml/badge.svg)](https://github.com/pulse-bt/pulse/actions/workflows/test.yml)
 
 ## Скачать
 
-Готовые сборки (`.ipa` для iOS и `.apk` для Android) доступны в разделе **[Releases](https://github.com/zajnudinovabdulmazid-code/pulse-bt-messenger/releases)**.
+Последняя версия работает на
 
-## Структура репозитория
+* [Android 8.0 и новее](https://github.com/pulse-bt/pulse/releases/latest) (`Pulse-Android.apk`)
+* iPhone с iOS 16 и новее: через [Pulse Store](https://github.com/pulse-bt/pulse-store), он подпишет и поставит Pulse твоим сертификатом. Файл отдельно: [`Pulse-unsigned.ipa`](https://github.com/pulse-bt/pulse/releases/latest)
 
-- `ios/` — нативное приложение для iOS (SwiftUI).
-- `android/` — нативное приложение для Android (Kotlin, Jetpack Compose).
-- `server/` — бэкенд на Node.js (WebSocket + REST API + PostgreSQL + Docker Compose).
+## Из чего состоит
+
+* [`ios`](ios): приложение для iPhone, SwiftUI
+* [`android`](android): приложение для Android, Kotlin и Jetpack Compose
+* [`server`](server): сервер, Node.js, PostgreSQL и Docker Compose
+* [`test`](test): проверка приложений с ботом на отдельном тестовом сервере
+
+## Сборка
+
+* **iPhone**: `cd ios && xcodegen generate`, дальше Xcode
+* **Android**: `cd android && gradle assembleDebug`
+* **Сервер**: `cd server && docker compose up -d --build`
+
+Готовые файлы собирает [GitHub Actions](https://github.com/pulse-bt/pulse/actions) при каждом изменении приложений.
+
+## Лицензия
+
+MIT, текст [здесь](LICENSE).

@@ -17,9 +17,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>5.1.2</string>
+    <string>6.2.0</string>
     <key>CFBundleVersion</key>
-    <string>53</string>
+    <string>62</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>UIApplicationSceneManifest</key>
@@ -27,6 +27,10 @@
         <key>UIApplicationSupportsMultipleScenes</key>
         <false/>
     </dict>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>remote-notification</string>
+    </array>
     <key>UILaunchScreen</key>
     <dict/>
     <key>NSBluetoothAlwaysUsageDescription</key>
@@ -42,14 +46,13 @@
     </array>
     <key>NFCReaderUsageDescription</key>
     <string>Pulse использует NFC для быстрого добавления собеседников касанием.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Pulse нужна камера, чтобы снимать фото, видео и кружки.</string>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>Pulse сохраняет в галерею фото и видео, которые ты выбираешь.</string>
     <key>NSPhotoLibraryUsageDescription</key>
     <string>Pulse нужен доступ к фото, чтобы отправлять картинки в чате.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Pulse нужен доступ к микрофону для записи голосовых сообщений.</string>
-    <key>NSAppTransportSecurity</key>
-    <dict>
-        <key>NSAllowsArbitraryLoads</key>
-        <true/>
-    </dict>
 </dict>
 </plist>

@@ -61,6 +61,17 @@ final class CryptoHelper {
         return sealed.combined
     }
 
+    /// Online chats use only the key agreed with the peer. There is no fallback key.
+    func encryptOnline(_ plaintext: Data, peerId: String) -> Data? {
+        guard let key = peerKeys[peerId] else { return nil }
+        return try? AES.GCM.seal(plaintext, using: key).combined
+    }
+
+    func decryptOnline(_ combined: Data, peerId: String) -> Data? {
+        guard let key = peerKeys[peerId], let box = try? AES.GCM.SealedBox(combined: combined) else { return nil }
+        return try? AES.GCM.open(box, using: key)
+    }
+
     func decrypt(_ combined: Data, peerId: String? = nil, passphrase: String) -> Data? {
         // Try ECDH key first if available, then fallback to passphrase key
         if let pid = peerId, let ecdh = peerKeys[pid],

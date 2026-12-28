@@ -16,7 +16,7 @@ object UpdateChecker {
     val globalTakenUsernames = mutableSetOf("pulse", "pulse_official", "admin", "support", "official")
     val verifiedUsernames = mutableSetOf("pulse", "pulse_creator")
 
-    private const val API_URL = "https://api.github.com/repos/zajnudinovabdulmazid-code/pulse-bt-messenger/releases/latest"
+    private const val API_URL = "https://api.github.com/repos/pulse-bt/pulse/releases/latest"
     private const val SUPABASE_USERNAMES_URL = "https://phvqoixzewccnfpovhtz.supabase.co/rest/v1/usernames"
     private const val SUPABASE_ANNOUNCEMENTS_URL = "https://phvqoixzewccnfpovhtz.supabase.co/rest/v1/announcements"
     private const val SUPABASE_ANON_KEY = "sb_publishable_0vhAeE003BLnS9xK84cAaA_-t_Ykg5M"
