@@ -48,6 +48,9 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -109,9 +112,24 @@ fun CircleRecorder(tone: Tone, hold: CircleHold, onClose: () -> Unit, onDone: (F
         if (!allowed) problem = "Разреши Pulse доступ к камере и микрофону в настройках телефона"
     }
 
+    val shown = remember { arrayOfNulls<Preview>(1) }
+    val boundAt = remember { longArrayOf(0L) }
+    val later = remember { kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate) } // outlives the screen by a moment
+    /** CameraX crashes when a recording stops while the camera is still starting or changing, so that is waited for */
+    fun stop(then: () -> Unit = {}) {
+        val current = recording
+        later.launch {
+            withTimeoutOrNull(4_000) {
+                while (screen.previewStreamState.value != PreviewView.StreamState.STREAMING || android.os.SystemClock.elapsedRealtime() - boundAt[0] < 700) delay(50)
+            }
+            current?.stop()
+            then()
+        }
+    }
+
     fun close() {
         gone[0] = true
-        recording?.stop()
+        stop()
         if (recording == null) file.delete()
         onClose()
     }
@@ -119,7 +137,7 @@ fun CircleRecorder(tone: Tone, hold: CircleHold, onClose: () -> Unit, onDone: (F
     fun send() {
         if (millis < 500) close() else {
             sending = true
-            if (finished) onDone(file) else recording?.stop()
+            if (finished) onDone(file) else stop()
         }
     }
     LaunchedEffect(hold.state) {
@@ -139,7 +157,9 @@ fun CircleRecorder(tone: Tone, hold: CircleHold, onClose: () -> Unit, onDone: (F
         if (!allowed) return@LaunchedEffect
         try {
             cameras.unbindAll()
+            boundAt[0] = android.os.SystemClock.elapsedRealtime()
             val preview = Preview.Builder().build().also { it.setSurfaceProvider(screen.surfaceProvider) }
+            shown[0] = preview
             cameras.bindToLifecycle(owner, if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA, preview, capture)
             if (recording == null && !finished) {
                 val options = FileOutputOptions.Builder(file).setDurationLimitMillis(LIMIT_MS).build()
@@ -172,8 +192,9 @@ fun CircleRecorder(tone: Tone, hold: CircleHold, onClose: () -> Unit, onDone: (F
         onDispose {
             owner.lifecycle.removeObserver(watcher)
             gone[0] = gone[0] || !sending
-            recording?.stop()
-            provider?.unbindAll()
+            val cameras = provider
+            val view = shown[0]
+            stop { if (view != null) cameras?.unbind(view, capture) else cameras?.unbind(capture) }
         }
     }
 
