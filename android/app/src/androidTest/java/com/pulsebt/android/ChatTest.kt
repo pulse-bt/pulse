@@ -314,5 +314,17 @@ class ChatTest {
         wait("ответ под новым юзом") { store.messages["echobot2"]!!.any { !it.mine && it.text == "после смены" } && store.room(bot) == null }
         Thread.sleep(1_000)
         shot("renamed")
+
+        // Nothing can be written to a blocked person
+        main { store.setBlocked("echobot2", true) }
+        show("echobot2")
+        assertTrue("Нет кнопки разблокировки", screen.wait(Until.hasObject(By.text("Разблокировать")), 10_000) == true)
+        assertTrue("Поле ввода осталось", screen.findObject(By.desc("Стикеры")) == null)
+        main { Calls.start("echobot2") }
+        assertTrue(main { !Calls.busy })
+        shot("blocked")
+        screen.findObject(By.text("Разблокировать")).click()
+        assertTrue("Поле ввода не вернулось", screen.wait(Until.hasObject(By.desc("Стикеры")), 10_000) == true)
+        assertTrue(main { !store.isBlocked("echobot2") })
     }
 }

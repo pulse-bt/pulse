@@ -113,7 +113,7 @@ struct ChatView: View {
                     if let msg = pinned { pinBar(msg) { withAnimation { proxy.scrollTo(msg.id, anchor: .center) } } }
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+            .safeAreaInset(edge: .bottom, spacing: 0) { if mesh.isBlocked(user) { blockedBar } else { composer } }
             .onAppear {
                 proxy.scrollTo("end", anchor: .bottom)
                 scroll.hold(1.5)
@@ -291,6 +291,14 @@ struct ChatView: View {
     }
 
     private var canSend: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private var blockedBar: some View {
+        VStack(spacing: 10) {
+            Text("Контакт заблокирован").font(.subheadline).foregroundColor(.quiet)
+            WideButton(title: "Разблокировать", soft: true) { mesh.setBlocked(false, user) }
+        }
+        .padding(14).glass(RoundedRectangle(cornerRadius: 26, style: .continuous)).padding(.horizontal, 12).padding(.bottom, 8)
+    }
 
     @ViewBuilder private var composer: some View {
         if group?.left == true {
@@ -875,7 +883,7 @@ struct ForwardSheet: View {
 
     var body: some View {
         NavigationStack {
-            List(mesh.rooms.filter { mesh.isRich($0.id) }) { room in
+            List(mesh.rooms.filter { mesh.isRich($0.id) && !mesh.isBlocked(mesh.peerUsername($0.id) ?? "") }) { room in
                 let user = mesh.peerUsername(room.id) ?? ""
                 Button {
                     mesh.forward(msg, to: room.id)

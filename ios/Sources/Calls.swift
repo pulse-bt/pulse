@@ -156,6 +156,7 @@ final class CallCenter: NSObject, ObservableObject {
 
     func start(_ user: String) {
         guard !isBusy, let mesh = mesh else { return }
+        guard !mesh.isBlocked(user) else { return mesh.notice = "Контакт заблокирован. Сначала разблокируй" }
         guard mesh.onlineRelay.isConnected else { return mesh.notice = "Нет связи с сервером" }
         if (mesh.profiles[user]?.proto ?? 0) < 3 { return mesh.notice = "У собеседника старая версия Pulse, она не умеет звонить" }
         mesh.voiceAndNotify.stopPlaying()

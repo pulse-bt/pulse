@@ -252,5 +252,12 @@ final class ChatTests: XCTestCase {
         try await wait("ответ под новым юзом") { mesh.messagesByChat[next]?.contains { !$0.isFromMe && $0.text == "после смены" } == true }
         XCTAssertFalse(mesh.rooms.contains { $0.id == chat })
         mesh.setMuted(false, "echobot2")
+
+        // Nothing can be written to a blocked person
+        mesh.setBlocked(true, "echobot2")
+        try await shot(NavigationStack { ChatView(chatId: next) }.environmentObject(mesh).environmentObject(auth), "blocked")
+        calls.start("echobot2")
+        XCTAssertFalse(calls.isBusy)
+        mesh.setBlocked(false, "echobot2")
     }
 }

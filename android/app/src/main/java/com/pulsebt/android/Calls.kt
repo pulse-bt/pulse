@@ -186,6 +186,7 @@ object Calls {
 
     fun start(user: String) {
         if (busy) return
+        if (store.isBlocked(user)) return say("Контакт заблокирован. Сначала разблокируй")
         if (!store.relay.isConnected) return say("Нет связи с сервером")
         if ((store.people[user]?.proto ?: 0) < 3) return say("У собеседника старая версия Pulse, она не умеет звонить")
         (app as PulseApplication).voice.stopPlaying()

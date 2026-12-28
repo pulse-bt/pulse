@@ -921,7 +921,7 @@ class ChatStore(
     private fun b64(data: ByteArray) = Base64.encodeToString(data, Base64.NO_WRAP)
 
     private fun control(user: String, env: JSONObject) {
-        if (user == SAVED) return
+        if (user == SAVED || isBlocked(user) && env.optString("k") != "del") return // no read marks for a blocked person either
         val group = isGroup(user)
         if (group) env.put("g", user.drop(1))
         (if (group) peers(user) else listOf(user)).forEach { queue(it, env) }

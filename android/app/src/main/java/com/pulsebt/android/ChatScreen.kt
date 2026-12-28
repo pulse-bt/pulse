@@ -382,7 +382,12 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                         Text("Готовим к отправке…", fontSize = 13.sp)
                     }
                 }
-                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (store.isBlocked(user)) Column(
+                    Modifier.fillMaxWidth().glass(RoundedCornerShape(26.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("Контакт заблокирован", color = soft.quiet, fontSize = 15.sp)
+                    BigButton("Разблокировать", soft = true) { store.setBlocked(user, false) }
+                } else Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!voice.recording) {
                         AttachButton(
                             tone, ttl, { ttl = it },
@@ -428,7 +433,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                         }
                     }
                 }
-                if (stickers && text.isEmpty()) {
+                if (stickers && text.isEmpty() && !store.isBlocked(user)) {
                     Column(
                         Modifier.fillMaxWidth().glass(RoundedCornerShape(26.dp)).heightIn(max = 300.dp).verticalScroll(rememberScrollState()).padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -496,7 +501,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
         ModalBottomSheet(onDismissRequest = { forwarding = null }, containerColor = soft.paper) {
             Text("Кому переслать", Modifier.padding(horizontal = 20.dp, vertical = 8.dp), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
-                itemsIndexed(store.rooms.sortedByDescending { it.updated }, key = { _, r -> r.user }) { _, room ->
+                itemsIndexed(store.rooms.filter { !store.isBlocked(it.user) }.sortedByDescending { it.updated }, key = { _, r -> r.user }) { _, room ->
                     Row(
                         Modifier.fillMaxWidth().clickable { store.forward(msg, room.user); forwarding = null }.padding(horizontal = 20.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)

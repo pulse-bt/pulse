@@ -306,6 +306,7 @@ extension MeshManager {
     }
 
     func sendControl(_ envelope: Envelope, to user: String) {
+        if isBlocked(user), envelope.k != "del" { return } // no read marks for a blocked person either
         var envelope = envelope
         if Self.isGroupKey(user) {
             envelope.g = String(user.dropFirst())
