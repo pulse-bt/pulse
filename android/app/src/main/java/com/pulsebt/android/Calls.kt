@@ -695,7 +695,7 @@ fun CallScreen(store: ChatStore, answerNow: Boolean, onAnswered: () -> Unit) {
         val bars = (context as? android.app.Activity)?.window?.let { androidx.core.view.WindowCompat.getInsetsController(it, root) }
         val before = bars?.isAppearanceLightStatusBars
         bars?.isAppearanceLightStatusBars = false
-        onDispose { if (before != null) bars.isAppearanceLightStatusBars = before }
+        onDispose { if (before != null) bars?.isAppearanceLightStatusBars = before }
     }
     LaunchedEffect(answerNow, stage) { if (answerNow && stage == Calls.Stage.INCOMING) { onAnswered(); answer() } }
     // With a picture of the other person nothing stays in front of it for long
