@@ -124,6 +124,8 @@ object Pictures {
         load(context, uri, 1600)?.let { jpeg(it, 80) }
     }
 
+    suspend fun forSticker(context: Context, uri: Uri): Bitmap? = withContext(Dispatchers.IO) { load(context, uri, 1024) }
+
     suspend fun forAvatar(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
         load(context, uri, 1024)?.let { full ->
             val side = minOf(full.width, full.height)

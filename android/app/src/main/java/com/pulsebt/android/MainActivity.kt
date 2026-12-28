@@ -25,6 +25,9 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.shape.CircleShape
@@ -121,17 +124,21 @@ class MainActivity : ComponentActivity() {
                     }
                     val calling = Calls.stage != Calls.Stage.IDLE
                     LaunchedEffect(calling) { if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(calling); setTurnScreenOn(calling) } }
-                    if (store.auth.isBanned.value) BannedScreen { store.auth.isBanned.value = false }
-                    else if (signedIn && store.auth.waitsForLink.value) LinkScreen(store)
-                    else if (signedIn) {
-                        Root(theme) {
-                            theme = it
-                            prefs.edit().putString("theme", it).apply()
+                    Column(Modifier.fillMaxSize()) {
+                        if (Calls.barShown) CallBar(Modifier.statusBarsPadding())
+                        Box(Modifier.weight(1f).then(if (Calls.barShown) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
+                            if (store.auth.isBanned.value) BannedScreen { store.auth.isBanned.value = false }
+                            else if (signedIn && store.auth.waitsForLink.value) LinkScreen(store)
+                            else if (signedIn) {
+                                Root(theme) {
+                                    theme = it
+                                    prefs.edit().putString("theme", it).apply()
+                                }
+                            } else {
+                                AuthScreen(store)
+                            }
                         }
-                    } else {
-                        AuthScreen(store)
                     }
-                    if (calling && Calls.minimised && Calls.busy) CallBar(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 56.dp))
                     DustLayer()
                     store.linkRequest?.let { if (!AppLock.locked) LetInSheet(store, it) }
                     if (AppLock.locked) LockScreen()

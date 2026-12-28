@@ -64,7 +64,7 @@ class ChatTest {
 
     @Test
     fun everythingComesBack() {
-        listOf("CAMERA", "RECORD_AUDIO", "POST_NOTIFICATIONS", "BLUETOOTH_SCAN", "BLUETOOTH_ADVERTISE", "BLUETOOTH_CONNECT").forEach {
+        listOf("CAMERA", "RECORD_AUDIO", "POST_NOTIFICATIONS").forEach {
             screen.executeShellCommand("pm grant ${app.packageName} android.permission.$it")
         }
         main { store.auth.register("android@x.test", "secret1", "", "androiduser", "Марк", store::signedIn) }
@@ -81,6 +81,19 @@ class ChatTest {
 
         main { store.sendSticker(bot, 0, 0, null); store.sendSticker(bot, 1, 0, null) }
         wait("стикер назад") { back("sticker")?.sticker == 1 }
+
+        // A sticker of my own goes there and comes back as the same picture
+        val photo = android.graphics.Bitmap.createBitmap(900, 600, android.graphics.Bitmap.Config.ARGB_8888)
+        android.graphics.Canvas(photo).apply { drawColor(0xFFFFC857.toInt()); drawCircle(450f, 300f, 170f, android.graphics.Paint().apply { color = 0xFF2E86AB.toInt() }) }
+        val own = StickerArt.png(photo, StickerArt.Shape.DROP, 1.2f, 0f, 0f)
+        main { store.addSticker(own); store.addSticker(StickerArt.png(photo, StickerArt.Shape.CIRCLE, 1f, 0f, 0f)) }
+        wait("свои стикеры") { store.ownStickers.size == 2 }
+        main { store.sendSticker(bot, store.ownStickers.last(), 0, null) }
+        wait("свой стикер назад") { back("sticker")?.sticker == -1 }
+        assertArrayEquals(own, store.mediaFile(main { back("sticker")!!.id }).readBytes())
+        main { store.keepSticker(back("sticker")!!) }
+        wait("чужой стикер у себя") { store.ownStickers.size == 3 }
+        main { store.removeSticker(store.ownStickers.first()) }
 
         main { store.sendVideo(bot, Uri.fromFile(film("wide")), 0, null) }
         wait("видео назад") { back("video")?.let(store::isHere) == true }
@@ -251,6 +264,14 @@ class ChatTest {
         android.util.Log.i("TestRunner", "video ${later.getInt("width")}x${later.getInt("height")}, ${(later.getInt("frames") - film.getInt("frames")) / 5} fps, $speed kbit/s")
         report("with the camera")
         assertTrue("Видео не доходит: $later", later.getInt("frames") > film.getInt("frames"))
+        phone("film")
+        wait("видео бота", 20) { Calls.peerCameraOn && Calls.remoteVideo != null }
+        Thread.sleep(1_500)
+        shot("call-film")
+        Thread.sleep(5_000)
+        shot("call-film-clean")
+        assertTrue("Кнопки остались на видео", screen.findObject(By.desc("Завершить")) == null)
+        screen.click(screen.displayWidth / 2, screen.displayHeight / 2)
         tap("Свернуть звонок")
         Thread.sleep(1_000)
         shot("call-bar")

@@ -106,6 +106,7 @@ class ChatStore(
             "video" -> "Видео"
             "circle" -> "Кружок"
             "file" -> info?.safeName ?: "Файл"
+            // -1: made by a person, the picture travels with the message
             else -> Sticker.all.getOrNull(sticker)?.let { "Стикер «${it.name}»" } ?: "Стикер"
         }
     }
@@ -228,9 +229,10 @@ class ChatStore(
     /** After the account is deleted nothing of it stays on this phone */
     fun erase() {
         val history = file()
+        val stickers = stickerFolder()
         messages.values.flatten().forEach(::forget)
         signOut()
-        io.execute { history.delete() }
+        io.execute { history.delete(); stickers.deleteRecursively() }
     }
 
     fun countDevices() = Api.call("GET", "/api/sessions") { answer ->
@@ -259,13 +261,20 @@ class ChatStore(
         auth.syncProfile(newUsername, name, bio, my.avatar.value, photo, color) { error ->
             if (error == null) {
                 val old = file()
+                val oldStickers = stickerFolder()
                 val oldName = username
                 save(now = true)
                 my.update(name, my.avatar.value, newUsername, bio)
                 saveLook(color, photo)
                 val new = file()
                 if (new != old) {
-                    io.execute { old.renameTo(new) }
+                    val stickers = stickerFolder()
+                    io.execute {
+                        old.renameTo(new)
+                        oldStickers.renameTo(stickers)
+                        val files = stickers.listFiles().orEmpty().sortedByDescending { it.lastModified() }
+                        main.post { if (stickers == stickerFolder()) { ownStickers.clear(); ownStickers.addAll(files) } }
+                    }
                     tellGroups(oldName)
                     relay.connect() // the name is part of the session
                 }
@@ -311,7 +320,38 @@ class ChatStore(
         if (rooms.none { it.user == SAVED }) rooms.add(OnlineRoom(SAVED, 0))
     }
 
+    /** Made by the owner of this phone or kept from a chat, newest first */
+    val ownStickers = mutableStateListOf<File>()
+    private fun stickerFolder() = File(app.filesDir, "stickers_$username")
+
+    fun addSticker(png: ByteArray) {
+        val folder = stickerFolder()
+        val file = File(folder, UUID.randomUUID().toString() + ".png")
+        io.execute {
+            val ok = try { folder.mkdirs(); file.writeBytes(png); true } catch (_: Exception) { file.delete(); false }
+            main.post { if (!ok) say("На телефоне не хватает места") else if (folder == stickerFolder()) ownStickers.add(0, file) }
+        }
+    }
+
+    fun keepSticker(msg: OnlineMessage) {
+        val data = try { mediaFile(msg.id).readBytes() } catch (_: Exception) { return }
+        addSticker(data)
+        say("Стикер добавлен к твоим")
+    }
+
+    fun removeSticker(file: File) {
+        ownStickers.remove(file)
+        io.execute { file.delete() }
+    }
+
+    fun sendSticker(user: String, file: File, ttl: Int, replyTo: OnlineMessage?) {
+        val msg = outgoing("sticker", title("sticker", null, -1), ttl, replyTo)
+        val data = try { file.readBytes() } catch (_: Exception) { return say("Стикер не открывается") }
+        storeMedia(msg.id, data) { add(user, msg) }
+    }
+
     private fun reset() {
+        ownStickers.clear()
         alive.values.forEach { it.set(false) }
         alive.clear()
         transfers.clear()
@@ -335,6 +375,7 @@ class ChatStore(
     private fun load() {
         reset()
         if (username.isEmpty()) return
+        ownStickers.addAll(stickerFolder().listFiles().orEmpty().sortedByDescending { it.lastModified() })
         val root = try { JSONObject(file().readText()) } catch (_: Exception) { return ensureSaved() }
         root.optJSONArray("rooms")?.objects()?.forEach {
             rooms.add(OnlineRoom(it.optString("user"), it.optLong("updated"), it.optInt("unread"), it.optBoolean("pinned"), it.optString("draft"),
@@ -503,7 +544,7 @@ class ChatStore(
             forwardedFrom = msg.forwardedFrom ?: msg.author
         )
         open(to)
-        if (msg.kind == "text" || msg.kind == "sticker" || msg.kind == "poll") return add(to, copy.copy(votes = emptyMap(), sender = "", keep = false))
+        if (msg.kind == "text" || msg.kind == "sticker" && msg.sticker >= 0 || msg.kind == "poll") return add(to, copy.copy(votes = emptyMap(), sender = "", keep = false))
         if (msg.info != null) {
             if (!isHere(msg)) return say("Сначала скачай файл")
             scope.launch {
@@ -680,7 +721,7 @@ class ChatStore(
     private fun forget(msg: OnlineMessage) {
         alive.remove(msg.id)?.set(false)
         transfers.remove(msg.id)
-        if (msg.kind in listOf("photo", "voice", "video", "circle", "file")) io.execute { mediaFile(msg.id).delete() }
+        if (msg.kind in listOf("photo", "voice", "video", "circle", "file", "sticker")) io.execute { mediaFile(msg.id).delete() }
     }
 
     private fun outgoing(kind: String, text: String, ttl: Int, replyTo: OnlineMessage?) = OnlineMessage(
@@ -807,9 +848,11 @@ class ChatStore(
     }
 
     private fun envelope(m: OnlineMessage, shared: Boolean): JSONObject {
-        val data = if (m.kind == "photo" || m.kind == "voice") mediaFile(m.id).readBytes() else null
+        val own = m.kind == "sticker" && m.sticker < 0
+        val data = if (m.kind == "photo" || m.kind == "voice" || own) mediaFile(m.id).readBytes() else null
         val env = JSONObject().put("k", m.kind)
-        if (data != null) env.put("d", b64(data)) else env.put("x", plainText(m))
+        if (data != null) env.put("d", b64(data))
+        if (data == null || own) env.put("x", plainText(m))
         if (m.info != null) env.put("f", m.info.json()).putOpt("th", m.preview).put("dur", m.duration)
         if (m.info != null && shared) env.put("kp", 1)
         if (m.kind == "call") env.put("dur", m.duration)
@@ -998,12 +1041,14 @@ class ChatStore(
                     val plain = if (ready) crypto.decryptOnline(cipher, "online:$from") else null
                     val env = plain?.let { open(kind, it) }
                     val ok = env == null || try {
+                        env.remove("own")
                         env.str("d")?.let { data ->
                             // A copy from my other device is stored under the id of the original
                             val file = mediaFile(if (from == username) env.str("mid") ?: id else id)
                             file.writeBytes(Base64.decode(data, Base64.DEFAULT))
                             if (env.optString("k") == "voice" && !env.has("dur")) length = voiceLength(file)
                             env.remove("d")
+                            if (env.optString("k") == "sticker") { if (StickerArt.isSafe(file)) env.put("own", true) else file.delete() }
                         }
                         true
                     } catch (_: java.io.IOException) {
@@ -1084,7 +1129,7 @@ class ChatStore(
                 val info = if (kind in fileKinds) env.optJSONObject("f")?.let(MediaInfo::from)?.takeIf { it.isValid } else null
                 val sticker = if (kind == "sticker") env.optInt("s", -1) else -1
                 val options = if (kind == "poll") env.texts("o").take(10).map { it.take(100) } else emptyList()
-                val known = kind == "call" || options.size >= 2 || kind == "text" || kind == "photo" || kind == "voice" || info != null || sticker in Sticker.all.indices
+                val known = kind == "call" || options.size >= 2 || kind == "text" || kind == "photo" || kind == "voice" || info != null || sticker in Sticker.all.indices || kind == "sticker" && env.optBoolean("own")
                 if (!group) open(key)
                 val msg = OnlineMessage(
                     id = if (own) env.str("mid") ?: id else id, mine = own, author = name(from), sender = from, keep = group || own || env.optInt("kp") == 1, options = options, kind = if (known) kind else "text",
@@ -1100,7 +1145,7 @@ class ChatStore(
                     replyId = ref, replyText = env.str("rt"), forwardedFrom = env.str("fwd"),
                     duration = env.optDouble("dur", length),
                     wave = env.optJSONArray("w")?.let { w -> List(minOf(w.length(), 32)) { w.optInt(it).coerceIn(0, 100) } } ?: emptyList(),
-                    info = info, preview = if (info != null) env.str("th") else null, sticker = sticker
+                    info = info, preview = if (info != null) env.str("th") else null, sticker = if (sticker in Sticker.all.indices) sticker else -1
                 )
                 if (find(key, msg.id) == null) {
                     messages[key] = messages[key].orEmpty() + msg

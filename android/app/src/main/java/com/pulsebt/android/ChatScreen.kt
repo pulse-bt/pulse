@@ -22,6 +22,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -204,6 +205,13 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { store.sendDocument(user, uri, ttl.seconds, replyTo); replyTo = null }
     }
+    var making by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    val stickerPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch {
+            making = Pictures.forSticker(context, uri)
+            if (making == null) Toast.makeText(context, "Не удалось открыть фото", Toast.LENGTH_SHORT).show()
+        }
+    }
     var shot by remember { mutableStateOf<Uri?>(null) }
     val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val uri = shot
@@ -244,7 +252,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                     Modifier.fillMaxSize(), list, reverseLayout = true,
                     contentPadding = PaddingValues(
                         start = 12.dp, end = 12.dp, bottom = with(density) { composerHeight.toDp() } + 4.dp,
-                        top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + if (searching) 118.dp else 64.dp
+                        top = topInset() + if (searching) 118.dp else 64.dp
                     )
                 ) {
                     if (store.typing.containsKey(user)) item(key = "typing") { Box(Modifier.padding(top = 6.dp)) { TypingDrops(tone) } }
@@ -421,16 +429,44 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                     }
                 }
                 if (stickers && text.isEmpty()) {
-                    Column(Modifier.fillMaxWidth().glass(RoundedCornerShape(26.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Sticker.all.indices.chunked(3).forEach { row ->
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                                row.forEach { index ->
-                                    StickerView(index, Modifier.size(92.dp).clip(RoundedCornerShape(22.dp)).clickable {
-                                        store.sendSticker(user, index, ttl.seconds, replyTo)
-                                        replyTo = null
-                                        stickers = false
-                                    })
+                    Column(
+                        Modifier.fillMaxWidth().glass(RoundedCornerShape(26.dp)).heightIn(max = 300.dp).verticalScroll(rememberScrollState()).padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        // null: the button that makes a new one
+                        (listOf<Any?>(null) + store.ownStickers + Sticker.all.indices).chunked(3).forEach { row ->
+                            Row(Modifier.fillMaxWidth()) {
+                                row.forEach { one ->
+                                    val cell = Modifier.size(92.dp).clip(RoundedCornerShape(22.dp))
+                                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                        when (one) {
+                                            is File -> {
+                                                var menu by remember(one) { mutableStateOf(false) }
+                                                OwnSticker(one, cell.combinedClickable(onLongClickLabel = "Удалить стикер", onLongClick = { menu = true }) {
+                                                    store.sendSticker(user, one, ttl.seconds, replyTo)
+                                                    replyTo = null
+                                                    stickers = false
+                                                })
+                                                DropdownMenu(menu, { menu = false }) {
+                                                    DropdownMenuItem({ Text("Удалить", color = soft.danger) }, { menu = false; store.removeSticker(one) }, leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = soft.danger) })
+                                                }
+                                            }
+                                            is Int -> StickerView(one, cell.clickable {
+                                                store.sendSticker(user, one, ttl.seconds, replyTo)
+                                                replyTo = null
+                                                stickers = false
+                                            })
+                                            else -> Column(
+                                                cell.background(tone.wash).clickable(onClickLabel = "Сделать свой стикер") { stickerPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                                verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally
+                                            ) {
+                                                Icon(Icons.Rounded.Add, null, Modifier.size(28.dp), tint = tone.text())
+                                                Text("Свой", color = tone.text(), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                            }
+                                        }
+                                    }
                                 }
+                                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
                     }
@@ -446,6 +482,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
         store.sendCircle(user, file, ttl.seconds, replyTo)
         replyTo = null
     }
+    making?.let { picture -> StickerMaker(picture, { making = null }) { making = null; store.addSticker(it) } }
     if (polling) PollSheet({ polling = false }) { question, options -> store.sendPoll(user, question, options) }
     if (showGroup) GroupSheet(store, user, { showGroup = false; gallery = true }) { showGroup = false }
     if (gallery) GallerySheet(store, user, { msg ->
@@ -683,7 +720,7 @@ private fun Bubble(
                         }
                         "voice" -> VoiceContent(store, voice, msg, tone, main, quiet)
                         "sticker" -> {
-                            StickerView(msg.sticker, Modifier.size(136.dp))
+                            if (msg.sticker >= 0) StickerView(msg.sticker, Modifier.size(136.dp)) else OwnSticker(store.mediaFile(msg.id), Modifier.size(150.dp))
                             Footer(msg, quiet, Modifier.align(Alignment.End))
                         }
                         "circle" -> {
@@ -715,6 +752,7 @@ private fun Bubble(
                         DropdownMenuItem({ Text("Скопировать") }, { menu = false; clipboard.setText(AnnotatedString(msg.text)) }, leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) })
                         if (msg.mine && msg.status >= Status.SENT) DropdownMenuItem({ Text("Изменить") }, { menu = false; onEdit() }, leadingIcon = { Icon(Icons.Outlined.Edit, null) })
                     }
+                    if (msg.kind == "sticker" && msg.sticker < 0) DropdownMenuItem({ Text("Добавить к своим") }, { menu = false; store.keepSticker(msg) }, leadingIcon = { Icon(Icons.Outlined.EmojiEmotions, null) })
                     if (!LocalSaved.current) store.room(user)?.let { room ->
                         val pinned = room.pinnedId == msg.id
                         DropdownMenuItem({ Text(if (pinned) "Открепить" else "Закрепить") }, { menu = false; store.pin(user, if (pinned) null else msg) }, leadingIcon = { Icon(Icons.Outlined.PushPin, null) })
@@ -746,6 +784,15 @@ private fun Bubble(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OwnSticker(file: File, modifier: Modifier) {
+    val picture = rememberPhoto(file)
+    Box(modifier.semantics { contentDescription = "Свой стикер" }, contentAlignment = Alignment.Center) {
+        if (picture != null) Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        else if (!file.exists()) Text("Стикер", color = LocalSoft.current.quiet)
     }
 }
 

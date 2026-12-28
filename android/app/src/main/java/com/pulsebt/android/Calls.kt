@@ -27,12 +27,15 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.util.Base64
+import android.view.accessibility.AccessibilityManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,14 +54,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -73,6 +80,7 @@ import java.util.UUID
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -146,6 +154,7 @@ object Calls {
     private var wifi: WifiManager.WifiLock? = null
 
     val busy get() = stage != Stage.IDLE && stage != Stage.ENDED
+    val barShown get() = busy && minimised
 
     /** Waiting for calls while Pulse is closed costs battery, so only the person can switch it on */
     var background: Boolean
@@ -664,6 +673,10 @@ fun rememberTime(since: Long): String {
     return "%02d:%02d".format(s / 60, s % 60)
 }
 
+/** The status bar, unless the bar of a running call already stands below it */
+@Composable
+fun topInset() = if (Calls.barShown) 0.dp else WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+
 @Composable
 fun CallScreen(store: ChatStore, answerNow: Boolean, onAnswered: () -> Unit) {
     val tone = store.tone(Calls.user)
@@ -672,61 +685,97 @@ fun CallScreen(store: ChatStore, answerNow: Boolean, onAnswered: () -> Unit) {
     val answer = rememberAccess(Manifest.permission.RECORD_AUDIO, NO_MIC) { Calls.answer() }
     val camera = rememberAccess(Manifest.permission.CAMERA, "Разреши Pulse доступ к камере") { Calls.toggleCamera() }
     LaunchedEffect(answerNow, stage) { if (answerNow && stage == Calls.Stage.INCOMING) { onAnswered(); answer() } }
+    // With a picture of the other person nothing stays in front of it for long
+    var shown by remember { mutableStateOf(true) }
+    val panel = shown || video == null
+    val reader = LocalContext.current.getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled == true
+    LaunchedEffect(video != null, shown, Calls.muted, Calls.loud, Calls.cameraOn) {
+        if (video == null) shown = true else if (shown && !reader) { delay(4_000); shown = false }
+    }
 
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(lerp(tone.fill, Color.Black, 0.55f), Color(0xFF1A191F)))).clickable(enabled = false) {}) {
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(lerp(tone.fill, Color.Black, 0.55f), Color(0xFF1A191F)))).clickable(remember { MutableInteractionSource() }, null, enabled = video != null, onClickLabel = "Показать или убрать кнопки") { shown = !shown }) {
         if (video != null) Surface(video, Modifier.fillMaxSize())
-        Column(
-            Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 14.dp).padding(top = if (video != null) 14.dp else 80.dp, bottom = 26.dp),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (video == null) Box(Modifier.padding(bottom = 24.dp), contentAlignment = Alignment.Center) {
-                Waves(Calls.busy)
-                Avatar(store.name(Calls.user), tone, store.people[Calls.user]?.photo, 118.dp)
+        if (panel) {
+            if (video != null) {
+                Box(Modifier.fillMaxWidth().height(130.dp).background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.5f), Color.Transparent))))
+                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(170.dp).background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)))))
             }
-            Text(store.name(Calls.user), color = Color.White, fontSize = if (video != null) 20.sp else 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val since = Calls.since
-            Text(
-                if (since != null) rememberTime(since) + ", зашифрован" else when (stage) {
-                    Calls.Stage.CALLING -> "Вызываем…"
-                    Calls.Stage.RINGING -> "Звоним…"
-                    Calls.Stage.INCOMING -> "Звонок Pulse"
-                    Calls.Stage.CONNECTING -> "Соединяем…"
-                    Calls.Stage.ENDED -> Calls.ending
-                    else -> ""
-                }, color = Color.White.copy(alpha = 0.85f), textAlign = TextAlign.Center
-            )
-            if (Calls.weak) Text("Плохая связь", color = Color.White.copy(alpha = 0.85f), fontSize = 15.sp)
-            if (Calls.muted) Text("Микрофон выключен, тебя не слышно", Modifier.padding(top = 10.dp).background(Color.White.copy(alpha = 0.14f), CircleShape).padding(horizontal = 18.dp, vertical = 10.dp), color = Color.White, fontSize = 15.sp)
-            Spacer(Modifier.weight(1f))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                if (stage == Calls.Stage.INCOMING) {
-                    Round(Icons.Rounded.CallEnd, "Отклонить", Color(0xFFC8433A)) { Calls.hangUp() }
-                    Round(Icons.Rounded.Call, "Ответить", Color(0xFF2F8D55)) { answer() }
-                } else if (Calls.busy) {
-                    Round(if (Calls.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, if (Calls.muted) "Включить микрофон" else "Выключить микрофон", on = Calls.muted) { Calls.toggleMute() }
-                    Round(Icons.AutoMirrored.Rounded.VolumeUp, "Громкая связь", on = Calls.loud) { Calls.toggleLoud() }
-                    Round(Icons.Rounded.Videocam, "Камера", on = Calls.cameraOn, enabled = stage == Calls.Stage.LIVE) { camera() }
-                    Round(Icons.Rounded.CallEnd, "Завершить", Color(0xFFC8433A)) { Calls.hangUp() }
+            Column(
+                Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 14.dp).padding(top = if (video != null) 10.dp else 80.dp, bottom = if (video != null) 14.dp else 26.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(if (video != null) 0.dp else 6.dp)
+            ) {
+                if (video == null) Box(Modifier.padding(bottom = 24.dp), contentAlignment = Alignment.Center) {
+                    Waves(Calls.busy)
+                    Avatar(store.name(Calls.user), tone, store.people[Calls.user]?.photo, 118.dp)
+                }
+                Text(store.name(Calls.user), Modifier.padding(horizontal = if (video != null) 52.dp else 0.dp), color = Color.White, fontSize = if (video != null) 17.sp else 32.sp, lineHeight = if (video != null) 22.sp else 38.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val since = Calls.since
+                Text(
+                    if (since != null) rememberTime(since) + (if (video != null) "" else ", зашифрован") else when (stage) {
+                        Calls.Stage.CALLING -> "Вызываем…"
+                        Calls.Stage.RINGING -> "Звоним…"
+                        Calls.Stage.INCOMING -> "Звонок Pulse"
+                        Calls.Stage.CONNECTING -> "Соединяем…"
+                        Calls.Stage.ENDED -> Calls.ending
+                        else -> ""
+                    }, color = Color.White.copy(alpha = 0.85f), fontSize = if (video != null) 14.sp else 16.sp, textAlign = TextAlign.Center
+                )
+                if (Calls.weak) Text("Плохая связь", color = Color.White.copy(alpha = 0.85f), fontSize = if (video != null) 13.sp else 15.sp)
+                if (Calls.muted && video == null) Text("Микрофон выключен, тебя не слышно", Modifier.padding(top = 10.dp).background(Color.White.copy(alpha = 0.14f), CircleShape).padding(horizontal = 18.dp, vertical = 10.dp), color = Color.White, fontSize = 15.sp)
+                Spacer(Modifier.weight(1f))
+                Row(Modifier.widthIn(max = if (video != null) 300.dp else 600.dp).fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                    val small = video != null
+                    if (stage == Calls.Stage.INCOMING) {
+                        Round(Icons.Rounded.CallEnd, "Отклонить", Color(0xFFC8433A)) { Calls.hangUp() }
+                        Round(Icons.Rounded.Call, "Ответить", Color(0xFF2F8D55)) { answer() }
+                    } else if (Calls.busy) {
+                        Round(if (Calls.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, if (Calls.muted) "Включить микрофон" else "Выключить микрофон", on = Calls.muted, small = small) { Calls.toggleMute() }
+                        Round(Icons.AutoMirrored.Rounded.VolumeUp, "Громкая связь", on = Calls.loud, small = small) { Calls.toggleLoud() }
+                        Round(Icons.Rounded.Videocam, "Камера", on = Calls.cameraOn, enabled = stage == Calls.Stage.LIVE, small = small) { camera() }
+                        Round(Icons.Rounded.CallEnd, "Завершить", Color(0xFFC8433A), small = small) { Calls.hangUp() }
+                    }
                 }
             }
         }
-        Calls.localVideo?.let { track ->
-            Surface(track, Modifier.align(Alignment.TopEnd).systemBarsPadding().padding(14.dp).size(108.dp, 152.dp).clip(RoundedCornerShape(20.dp)).clickable(onClickLabel = "Перевернуть камеру") { Calls.flipCamera() }, true)
-        }
-        if (stage != Calls.Stage.INCOMING) Box(Modifier.systemBarsPadding().padding(10.dp).size(48.dp).clip(CircleShape).clickable { Calls.minimised = true }, contentAlignment = Alignment.Center) {
+        Calls.localVideo?.let { MyPicture(it, panel, video != null) }
+        if (panel && stage != Calls.Stage.INCOMING) Box(Modifier.systemBarsPadding().padding(10.dp).size(48.dp).clip(CircleShape).clickable { Calls.minimised = true }, contentAlignment = Alignment.Center) {
             Icon(Icons.Rounded.KeyboardArrowDown, "Свернуть звонок", Modifier.size(30.dp), tint = Color.White)
         }
     }
 }
 
+/** My own camera. It moves to any corner, a tap turns the camera around */
 @Composable
-private fun RowScope.Round(icon: ImageVector, title: String, color: Color? = null, on: Boolean = false, enabled: Boolean = true, run: () -> Unit) {
+private fun BoxScope.MyPicture(track: VideoTrack, panel: Boolean, small: Boolean) {
+    var right by remember { mutableStateOf(true) }
+    var top by remember { mutableStateOf(true) }
+    var move by remember { mutableStateOf(Offset.Zero) }
+    val reach = with(LocalDensity.current) { 70.dp.toPx() }
+    val corner = if (top) { if (right) Alignment.TopEnd else Alignment.TopStart } else if (right) Alignment.BottomEnd else Alignment.BottomStart
+    Surface(
+        track,
+        Modifier.align(corner).systemBarsPadding().padding(14.dp).padding(top = if (top && panel && (small || !right)) 56.dp else 0.dp, bottom = if (!top && panel) 96.dp else 0.dp)
+            .offset { IntOffset(move.x.roundToInt(), move.y.roundToInt()) }
+            .size(if (small) 90.dp else 108.dp, if (small) 126.dp else 152.dp).clip(RoundedCornerShape(20.dp))
+            .pointerInput(Unit) {
+                detectDragGestures(onDragEnd = {
+                    if (move.x > reach) right = true else if (move.x < -reach) right = false
+                    if (move.y > reach) top = false else if (move.y < -reach) top = true
+                    move = Offset.Zero
+                }, onDragCancel = { move = Offset.Zero }) { change, by -> change.consume(); move += by }
+            }
+            .clickable(onClickLabel = "Перевернуть камеру") { Calls.flipCamera() }, true
+    )
+}
+
+@Composable
+private fun RowScope.Round(icon: ImageVector, title: String, color: Color? = null, on: Boolean = false, enabled: Boolean = true, small: Boolean = false, run: () -> Unit) {
     Column(Modifier.weight(1f).alpha(if (enabled) 1f else 0.5f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(
-            Modifier.size(64.dp).clip(CircleShape).background(if (on) Color.White else color ?: Color.White.copy(alpha = 0.17f)).clickable(enabled = enabled, onClickLabel = title, onClick = run),
+            Modifier.size(if (small) 54.dp else 64.dp).clip(CircleShape).background(if (on) Color.White else color ?: Color.White.copy(alpha = if (small) 0.26f else 0.17f)).clickable(enabled = enabled, onClickLabel = title, onClick = run),
             contentAlignment = Alignment.Center
-        ) { Icon(icon, title, Modifier.size(27.dp), tint = if (on) Color(0xFF242226) else Color.White) }
-        Text(title, color = Color.White, fontSize = 13.sp, lineHeight = 16.sp, textAlign = TextAlign.Center)
+        ) { Icon(icon, title, Modifier.size(if (small) 24.dp else 27.dp), tint = if (on) Color(0xFF242226) else Color.White) }
+        if (!small) Text(title, color = Color.White, fontSize = 13.sp, lineHeight = 16.sp, textAlign = TextAlign.Center)
     }
 }
 
