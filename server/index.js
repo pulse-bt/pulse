@@ -16,6 +16,13 @@ const codeRateLimit = new Map(); // email -> lastSentMs
 const failures = new Map(); // key -> { count, resetAt }
 const MAX_BODY = 15 * 1024 * 1024;
 const OWNER = "pulse_creator";
+const SMALL_BODY = 16 * 1024; // sign in, codes
+const PROFILE_BODY = 2 * 1024 * 1024; // with a photo
+const MAX_PHOTO = 1024 * 1024;
+const SENDS_PER_MINUTE = Number(process.env.SENDS_PER_MINUTE || 600);
+const isEmail = (v) => v.length <= 254 && /^[^\s@,;:<>()"\\]+@[^\s@,;:<>()"\\]+\.[^\s@,;:<>()"\\]+$/.test(v);
+const isPublicKey = (v) => typeof v === "string" && /^B[A-Za-z0-9+/]{86}=$/.test(v);
+const short = (v, max) => [...String(v || "").replace(/\0/g, "")].slice(0, max).join("");
 
 // Counts failed attempts. TRUST_PROXY is the address of our own reverse proxy: only it may name the real client
 function clientIp(req) {
@@ -87,13 +94,13 @@ class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, max = MAX_BODY) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     req.on("data", (chunk) => {
       size += chunk.length;
-      if (size > MAX_BODY) {
+      if (size > max) {
         req.pause();
         return reject(new HttpError(413, "Слишком большой запрос"));
       }
@@ -329,6 +336,9 @@ function pushLater(id, username) {
 }
 
 async function sendMessage(fromUser, body) {
+  const rate = `send:${fromUser}`;
+  if (isBlocked(rate, SENDS_PER_MINUTE)) throw new HttpError(429, "Слишком много сообщений. Подожди минуту");
+  addFailure(rate, 60_000);
   const target = cleanName(body.to);
   const payload = typeof body.payload === "string" ? body.payload : "";
   const id = body.id === undefined ? crypto.randomUUID() : body.id;
@@ -486,7 +496,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && url.pathname === "/health") {
-      return sendJson(res, 200, { status: "ok", version: "4.5.0", smtp: !!mailer, online: clients.size });
+      return sendJson(res, 200, { status: "ok", version: "4.6.0", smtp: !!mailer, online: clients.size });
     }
 
     // Pulse Store: iOS installs only through a manifest fetched over HTTPS. The app itself is
@@ -514,9 +524,9 @@ const server = http.createServer(async (req, res) => {
     // POST /api/send-code (Yandex / Gmail SMTP 6-digit verification code + 60s rate limit)
     if (req.method === "POST" && url.pathname === "/api/send-code") {
       if (!mailer) return sendJson(res, 503, { error: "SMTP не настроен на сервере" });
-      const body = await readJsonBody(req);
+      const body = await readJsonBody(req, SMALL_BODY);
       const email = String(body.email || "").trim().toLowerCase();
-      if (!email.includes("@")) return sendJson(res, 400, { error: "Некорректный email" });
+      if (!isEmail(email)) return sendJson(res, 400, { error: "Некорректный email" });
       const existingEmail = await pool.query("SELECT id FROM users WHERE email = $1", [email]);
       if (existingEmail.rows.length > 0) {
         return sendJson(res, 409, { error: "Этот email уже зарегистрирован. Войдите в аккаунт." });
@@ -549,15 +559,15 @@ const server = http.createServer(async (req, res) => {
 
     // POST /api/register
     if (req.method === "POST" && url.pathname === "/api/register") {
-      const body = await readJsonBody(req);
+      const body = await readJsonBody(req, SMALL_BODY);
       const email = String(body.email || "").trim().toLowerCase();
       const password = String(body.password || "");
       const code = String(body.code || "").trim();
       const username = String(body.username || "").trim().replace(/^@/, "").toLowerCase();
-      const displayName = String(body.display_name || username).trim();
-      const publicKey = String(body.public_key || "");
+      const displayName = short(body.display_name || username, 64).trim();
+      const publicKey = isPublicKey(body.public_key) ? body.public_key : "";
 
-      if (!email.includes("@") || password.length < 6) {
+      if (!isEmail(email) || password.length < 6) {
         return sendJson(res, 400, { error: "Введите корректный email и пароль (минимум 6 символов)" });
       }
       if (mailer) {
@@ -601,7 +611,7 @@ const server = http.createServer(async (req, res) => {
 
     // POST /api/login (only failed attempts count: 5 per 5 minutes)
     if (req.method === "POST" && url.pathname === "/api/login") {
-      const body = await readJsonBody(req);
+      const body = await readJsonBody(req, SMALL_BODY);
       const email = String(body.email || "").trim().toLowerCase();
       const password = String(body.password || "");
       const ip = clientIp(req);
@@ -615,8 +625,8 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 401, { error: "Неверный email или пароль" });
       }
       const u = q.rows[0];
-      if (body.public_key) {
-        await pool.query("UPDATE users SET public_key = $1 WHERE id = $2", [String(body.public_key), u.id]);
+      if (isPublicKey(body.public_key)) {
+        await pool.query("UPDATE users SET public_key = $1 WHERE id = $2", [body.public_key, u.id]);
       }
       const token = signToken({ id: u.id, username: u.username, email: u.email });
       return sendJson(res, 200, {
@@ -672,17 +682,19 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "PUT" && url.pathname === "/api/profile") {
       if (!session) return sendJson(res, 401, { error: "Unauthorized" });
-      const body = await readJsonBody(req);
+      const body = await readJsonBody(req, PROFILE_BODY);
       if (typeof body.color === "string" && /^(#[0-9a-f]{6})?$/i.test(body.color)) {
         await pool.query("UPDATE users SET color = $1 WHERE id = $2", [body.color.toLowerCase(), session.id]);
       }
       // A phone whose encryption key changed publishes the new one without signing in again
-      if (typeof body.public_key === "string" && /^B[A-Za-z0-9+/]{86}=$/.test(body.public_key)) {
+      if (isPublicKey(body.public_key)) {
         await pool.query("UPDATE users SET public_key = $1 WHERE id = $2", [body.public_key, session.id]);
       }
       if (body.display_name === undefined && !body.username) return sendJson(res, 200, { ok: true });
       const newUsername = body.username ? String(body.username).trim().replace(/^@/, "").toLowerCase() : null;
       const avatarPhoto = typeof body.avatar_photo === "string" ? body.avatar_photo : null;
+      if (avatarPhoto && avatarPhoto.length > MAX_PHOTO) return sendJson(res, 413, { error: "Слишком большое фото" });
+      const about = [short(body.display_name, 64), short(body.bio, 500), short(body.avatar, 16) || "⚡️"];
       try {
         if (newUsername && /^[a-z0-9_]{4,24}$/.test(newUsername)) {
           const aliasOwner = await pool.query("SELECT owner_username FROM user_aliases WHERE alias = $1", [newUsername]);
@@ -693,7 +705,7 @@ const server = http.createServer(async (req, res) => {
           if (renamed && newUsername === OWNER) return sendJson(res, 409, { error: "Этот @юзернейм уже занят" });
           await pool.query(
             "UPDATE users SET username = $1, display_name = $2, bio = $3, avatar = $4, avatar_photo = COALESCE($5, avatar_photo) WHERE id = $6",
-            [newUsername, String(body.display_name || ""), String(body.bio || ""), String(body.avatar || "⚡️"), avatarPhoto, session.id]
+            [newUsername, ...about, avatarPhoto, session.id]
           );
           if (renamed) {
             // Aliases, waiting messages and open connections follow the account, not the old name
@@ -707,7 +719,7 @@ const server = http.createServer(async (req, res) => {
         } else {
           await pool.query(
             "UPDATE users SET display_name = $1, bio = $2, avatar = $3, avatar_photo = COALESCE($4, avatar_photo) WHERE id = $5",
-            [String(body.display_name || ""), String(body.bio || ""), String(body.avatar || "⚡️"), avatarPhoto, session.id]
+            [...about, avatarPhoto, session.id]
           );
           return sendJson(res, 200, { ok: true });
         }

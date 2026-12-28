@@ -21,7 +21,7 @@ services:
       - path: .env
         required: false
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080" # people come through Caddy, over HTTPS
 
 volumes:
   pgdata:
