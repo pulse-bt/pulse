@@ -251,7 +251,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                     itemsIndexed(shown, key = { _, m -> m.id }) { i, msg ->
                         val older = shown.getOrNull(i + 1)
                         val newDay = older == null || !When.sameDay(older.time, msg.time)
-                        Column {
+                        Column(Modifier.fillMaxWidth()) {
                             if (newDay) {
                                 Text(When.day(msg.time), Modifier.align(Alignment.CenterHorizontally).padding(vertical = 14.dp), color = soft.quiet, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             }

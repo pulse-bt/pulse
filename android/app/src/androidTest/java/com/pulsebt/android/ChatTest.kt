@@ -175,7 +175,8 @@ class ChatTest {
         Thread.sleep(2_000)
         shot("saved")
         tap("Назад")
-        Thread.sleep(1_500)
+        assertTrue(screen.wait(Until.hasObject(By.desc("Новая группа")), 15_000) == true)
+        Thread.sleep(1_000)
         shot("list")
         show(trip)
         Thread.sleep(2_500)
@@ -204,9 +205,12 @@ class ChatTest {
         show(bot)
         Thread.sleep(2_500)
         val gone = main { store.messages[bot]!!.last() }
-        main { store.delete(bot, gone, false) }
-        Thread.sleep(350)
+        val poll = main { back("poll")!! }
+        main { Dust.speed = 0.04f; store.delete(bot, gone, false); store.delete(bot, poll, false) }
+        wait("рассыпание", 5) { Dust.clouds.size == 2 }
+        Thread.sleep(8_000)
         shot("dust")
+        main { Dust.speed = 1f }
         wait("удаление", 5) { store.messages[bot]!!.none { it.id == gone.id } }
         assertTrue(main { !store.mediaFile(gone.id).exists() })
     }

@@ -74,6 +74,8 @@ object Dust {
     val clouds = mutableStateListOf<Cloud>()
     private val main = Handler(Looper.getMainLooper())
     var visible = false
+    /** Only the test changes it, to photograph the dust in the air */
+    var speed = 1f
 
     fun place(id: String, at: LayoutCoordinates?) {
         if (at == null) { if (spots[id]?.film == null) spots.remove(id) else spots[id]?.place = null } else spots.getOrPut(id) { Spot() }.place = at
@@ -196,7 +198,7 @@ fun DustLayer() {
                 while (time < 1.25f) {
                     cloud.draw(time)
                     frame++
-                    time = withFrameNanos { it - start } / 1e9f
+                    time = withFrameNanos { it - start } / 1e9f * Dust.speed
                 }
                 Dust.clouds.remove(cloud)
             }
