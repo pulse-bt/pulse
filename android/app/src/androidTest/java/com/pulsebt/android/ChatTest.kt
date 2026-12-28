@@ -55,6 +55,13 @@ class ChatTest {
         button.click()
     }
 
+    /** Waits by the recorder's own clock: a slow emulator opens the camera late */
+    private fun recorded(clock: String) {
+        val seen = screen.wait(Until.hasObject(By.text(java.util.regex.Pattern.compile(clock))), 40_000)
+        if (seen != true) shot("failed")
+        assertTrue("Запись не дошла до $clock", seen == true)
+    }
+
     @Test
     fun everythingComesBack() {
         listOf("CAMERA", "RECORD_AUDIO", "POST_NOTIFICATIONS", "BLUETOOTH_SCAN", "BLUETOOTH_ADVERTISE", "BLUETOOTH_CONNECT").forEach {
@@ -104,10 +111,10 @@ class ChatTest {
         Thread.sleep(4_000)
         shot("stickers")
         tap("Записать кружок")
-        Thread.sleep(6_000)
+        recorded("0:0[3-9]")
         shot("circle")
         tap("Сменить")
-        Thread.sleep(4_000)
+        recorded("0:(0[6-9]|[1-5].)")
         tap("Отправить")
         wait("кружок назад") { back("circle")?.let(store::isHere) == true }
         assertTrue("${back("circle")!!.duration}", main { back("circle")!!.duration } > 4)
