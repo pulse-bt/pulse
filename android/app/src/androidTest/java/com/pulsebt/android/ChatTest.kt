@@ -203,6 +203,25 @@ class ChatTest {
 
         // Calls with a real connection: to the bot and from the bot
         fun phone(path: String) = org.json.JSONObject(java.net.URL("http://10.0.2.2:8085/$path").readText())
+        // What the call itself says about its picture and its delay
+        fun report(moment: String) {
+            val call = Calls::class.java.getDeclaredField("pc").apply { isAccessible = true }.get(Calls) as org.webrtc.PeerConnection
+            val told = java.util.concurrent.CountDownLatch(1)
+            call.getStats { answer ->
+                for (part in answer.statsMap.values) {
+                    val want = when (part.type) {
+                        "outbound-rtp" -> listOf("kind", "encoderImplementation", "qualityLimitationReason", "qualityLimitationDurations", "frameWidth", "frameHeight", "framesPerSecond", "targetBitrate")
+                        "media-source" -> listOf("kind", "width", "height", "framesPerSecond")
+                        "candidate-pair" -> listOf("state", "currentRoundTripTime", "availableOutgoingBitrate")
+                        "inbound-rtp" -> listOf("kind", "jitter", "jitterBufferDelay", "jitterBufferTargetDelay", "jitterBufferMinimumDelay", "jitterBufferEmittedCount", "concealedSamples", "removedSamplesForAcceleration", "insertedSamplesForDeceleration", "totalSamplesReceived", "packetsReceived", "packetsLost", "packetsDiscarded")
+                        else -> continue
+                    }
+                    android.util.Log.i("TestRunner", "call $moment: ${part.type} " + want.mapNotNull { key -> part.members[key]?.let { "$key=$it" } })
+                }
+                told.countDown()
+            }
+            told.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        }
         show(bot)
         Thread.sleep(2_500)
         tap("Позвонить")
@@ -213,6 +232,9 @@ class ChatTest {
         Thread.sleep(3_000)
         shot("call-live")
         assertTrue("Бот не слышит телефон", phone("").getInt("heard") > quiet + 50)
+        report("after 3 seconds")
+        Thread.sleep(8_000)
+        report("after 11 seconds")
         tap("Громкая связь")
         tap("Выключить микрофон")
         assertTrue(main { Calls.muted && Calls.loud })
@@ -227,23 +249,7 @@ class ChatTest {
         val later = phone("")
         val speed = (later.getLong("bytes") - film.getLong("bytes")) * 8 / 5_000
         android.util.Log.i("TestRunner", "video ${later.getInt("width")}x${later.getInt("height")}, ${(later.getInt("frames") - film.getInt("frames")) / 5} fps, $speed kbit/s")
-        // Why the picture is as it is: the processor of this machine or the network
-        val call = Calls::class.java.getDeclaredField("pc").apply { isAccessible = true }.get(Calls) as org.webrtc.PeerConnection
-        val told = java.util.concurrent.CountDownLatch(1)
-        call.getStats { report ->
-            for (part in report.statsMap.values) {
-                val want = when (part.type) {
-                    "outbound-rtp" -> listOf("kind", "encoderImplementation", "qualityLimitationReason", "qualityLimitationDurations", "frameWidth", "frameHeight", "framesPerSecond", "targetBitrate")
-                    "media-source" -> listOf("kind", "width", "height", "framesPerSecond")
-                    "candidate-pair" -> listOf("state", "currentRoundTripTime", "availableOutgoingBitrate")
-                    "inbound-rtp" -> listOf("kind", "jitter", "jitterBufferDelay", "jitterBufferEmittedCount")
-                    else -> continue
-                }
-                android.util.Log.i("TestRunner", "video stats ${part.type} " + want.mapNotNull { key -> part.members[key]?.let { "$key=$it" } })
-            }
-            told.countDown()
-        }
-        told.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        report("with the camera")
         assertTrue("Видео не доходит: $later", later.getInt("frames") > film.getInt("frames"))
         tap("Свернуть звонок")
         Thread.sleep(1_000)
