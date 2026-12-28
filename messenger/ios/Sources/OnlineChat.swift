@@ -44,6 +44,7 @@ extension MeshManager {
         onlineRelay.onConnected = { [weak self] in self?.resendUnsent() }
         onlineRelay.onMessageReceived = { [weak self] id, from, body in self?.receiveOnline(id: id, from: from, body: body) }
         onlineRelay.onDelivered = { [weak self] id in self?.raiseStatus(of: [id], to: .delivered) }
+        onlineRelay.onUndelivered = { [weak self] id in self?.markUndelivered(id) }
         onlineRelay.onTyping = { [weak self] from in
             guard let self = self, !self.isBlocked(from) else { return }
             self.typingUntil[from] = Date().addingTimeInterval(5)
@@ -363,6 +364,11 @@ extension MeshManager {
                 return
             }
         }
+    }
+
+    private func markUndelivered(_ id: String) {
+        guard messagesByChat.values.contains(where: { $0.contains { $0.id == id && $0.isFromMe && $0.status == .sent } }) else { return }
+        setStatus(id, .failed)
     }
 
     /// Moves outgoing messages forward only: sending, sent, delivered, read.

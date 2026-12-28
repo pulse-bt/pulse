@@ -360,10 +360,19 @@ struct Bubble: View {
                 }
                 if msg.status == .failed {
                     Button { mesh.retry(msg) } label: {
-                        Label("Не отправлено. Повторить", systemImage: "arrow.clockwise").font(.footnote.weight(.medium)).foregroundColor(.danger).frame(minHeight: 32)
+                        Text("Не доставлено. Повторить").font(.footnote.weight(.medium)).foregroundColor(.danger).frame(minHeight: 32)
                     }
                     .buttonStyle(.plain)
                 }
+            }
+            if msg.status == .failed {
+                Button { mesh.retry(msg) } label: {
+                    Image(systemName: "exclamationmark.circle.fill").font(.system(size: 22))
+                        .symbolRenderingMode(.palette).foregroundStyle(Color.white, Color(UIColor(hex: 0xD93A32)))
+                        .frame(width: 36, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Не доставлено. Отправить ещё раз")
             }
             if !msg.isFromMe { Spacer(minLength: 56) }
         }
@@ -424,7 +433,7 @@ struct Bubble: View {
             if msg.ttlSeconds > 0 { Image(systemName: "timer") }
             if msg.edited == true { Text("изменено") }
             Text(When.time(msg.timestamp))
-            if msg.isFromMe { StatusMark(status: msg.status, color: soft) }
+            if msg.isFromMe && msg.status != .failed { StatusMark(status: msg.status, color: soft) }
         }
         .font(.system(size: 12)).foregroundColor(soft).fixedSize()
     }

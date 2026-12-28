@@ -62,6 +62,8 @@ final class OnlineRelayManager: ObservableObject {
     var onConnected: (() -> Void)?
     var onMessageReceived: ((String, String, String) -> Void)?
     var onDelivered: ((String) -> Void)?
+    /// The recipient did not appear for a week and the server gave up
+    var onUndelivered: ((String) -> Void)?
     var onTyping: ((String) -> Void)?
     var onSessionEnded: (() -> Void)?
 
@@ -125,7 +127,7 @@ final class OnlineRelayManager: ObservableObject {
         wsTask = task
         task.resume()
         listen(task)
-        sendJSON(["type": "auth", "token": token, "ack": 1])
+        sendJSON(["type": "auth", "token": token, "ack": 1, "fail": 1])
         pingTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
             guard let self = self, let task = self.wsTask else { return }
             self.ping(task)
@@ -191,7 +193,8 @@ final class OnlineRelayManager: ObservableObject {
                 onMessageReceived?(id, from, payload)
             }
         case "ack":
-            if let id = json["id"] as? String, json["delivered"] as? Bool == true { onDelivered?(id) }
+            guard let id = json["id"] as? String else { return }
+            if json["delivered"] as? Bool == true { onDelivered?(id) } else if json["failed"] as? Bool == true { onUndelivered?(id) }
         case "typing":
             if let from = json["from"] as? String { onTyping?(from) }
         default:

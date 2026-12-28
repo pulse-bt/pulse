@@ -74,6 +74,8 @@ class OnlineRelayManager(private val token: () -> String?) {
     var onConnected: () -> Unit = {}
     var onMessage: (id: String, from: String, payload: String) -> Unit = { _, _, _ -> }
     var onDelivered: (String) -> Unit = {}
+    /** The recipient did not appear for a week and the server gave up */
+    var onUndelivered: (String) -> Unit = {}
     var onTyping: (String) -> Unit = {}
     var onSessionEnded: () -> Unit = {}
 
@@ -112,7 +114,7 @@ class OnlineRelayManager(private val token: () -> String?) {
         val jwt = token() ?: return
         socket = client.newWebSocket(Request.Builder().url(WS).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send(JSONObject().put("type", "auth").put("token", jwt).put("ack", 1).toString())
+                webSocket.send(JSONObject().put("type", "auth").put("token", jwt).put("ack", 1).put("fail", 1).toString())
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -155,7 +157,10 @@ class OnlineRelayManager(private val token: () -> String?) {
                 val from = json.str("from") ?: return
                 onMessage(id, from, json.str("payload") ?: return)
             }
-            "ack" -> if (json.optBoolean("delivered")) json.str("id")?.let(onDelivered)
+            "ack" -> {
+                val id = json.str("id") ?: return
+                if (json.optBoolean("delivered")) onDelivered(id) else if (json.optBoolean("failed")) onUndelivered(id)
+            }
             "typing" -> json.str("from")?.let(onTyping)
         }
     }

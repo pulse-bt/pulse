@@ -274,7 +274,7 @@ struct StatusMark: View {
     var body: some View {
         Group {
             switch status {
-            case .failed: Image(systemName: "exclamationmark.circle.fill").foregroundColor(.danger).accessibilityLabel("Не отправлено")
+            case .failed: Image(systemName: "exclamationmark.circle.fill").foregroundColor(.danger).accessibilityLabel("Не доставлено")
             case .sending: Image(systemName: "clock").foregroundColor(color).accessibilityLabel("Отправляется")
             case .sent: Image(systemName: "checkmark").foregroundColor(color).accessibilityLabel("Отправлено")
             case .delivered: Image(systemName: "checkmark.circle").foregroundColor(color).accessibilityLabel("Доставлено")

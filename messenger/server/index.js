@@ -202,10 +202,34 @@ async function confirmDelivery(username, ids) {
     if (sockets.length > 0) {
       for (const ws of sockets) ws.send(JSON.stringify({ type: "ack", id: row.id, delivered: true }));
     } else {
-      await pool.query("INSERT INTO receipts (id, to_user) VALUES ($1, $2) ON CONFLICT DO NOTHING", [row.id, userHash(sender)]);
+      await pool.query("INSERT INTO receipts (id, to_user) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET failed = FALSE", [row.id, userHash(sender)]);
     }
   }
 }
+
+// --- Messages nobody picked up are removed, and their sender is told ---
+const KEEP_DAYS = Number(process.env.UNDELIVERED_DAYS || 7);
+
+async function dropUndelivered() {
+  const q = await pool.query(
+    "DELETE FROM messages WHERE created_at < NOW() - make_interval(secs => $1) RETURNING id, from_user",
+    [KEEP_DAYS * 86400]
+  );
+  for (const row of q.rows) {
+    const sender = openSender(row.from_user);
+    if (!sender) continue;
+    // Apps before 6.1 ignore this event, so for them the note waits until the sender updates
+    const sockets = liveSockets(sender).filter((ws) => ws.wantsFail);
+    if (sockets.length > 0) {
+      for (const ws of sockets) ws.send(JSON.stringify({ type: "ack", id: row.id, delivered: false, failed: true }));
+    } else {
+      await pool.query("INSERT INTO receipts (id, to_user, failed) VALUES ($1, $2, TRUE) ON CONFLICT (id) DO UPDATE SET failed = TRUE", [row.id, userHash(sender)]);
+    }
+  }
+  await pool.query("DELETE FROM receipts WHERE created_at < NOW() - INTERVAL '30 days'");
+  if (q.rows.length > 0) console.log(`Removed ${q.rows.length} undelivered messages`);
+}
+const sweep = () => dropUndelivered().catch((e) => console.error("Cleanup error:", e.message));
 
 function sendJson(res, status, obj) {
   res.writeHead(status, { "Content-Type": "application/json" });
@@ -255,7 +279,7 @@ async function initDB() {
       to_user TEXT NOT NULL,
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
-    DELETE FROM receipts WHERE created_at < NOW() - INTERVAL '30 days';
+    ALTER TABLE receipts ADD COLUMN IF NOT EXISTS failed BOOLEAN DEFAULT FALSE;
     CREATE TABLE IF NOT EXISTS messages (
       id TEXT PRIMARY KEY,
       from_user TEXT NOT NULL,
@@ -280,7 +304,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && url.pathname === "/health") {
-      return sendJson(res, 200, { status: "ok", version: "4.2.0", smtp: !!mailer, online: clients.size });
+      return sendJson(res, 200, { status: "ok", version: "4.3.0", smtp: !!mailer, online: clients.size });
     }
 
     // Pulse Store: iOS installs only through a manifest fetched over HTTPS. The app itself is
@@ -598,6 +622,7 @@ async function handleSocketMessage(ws, msg) {
     dropSocket(ws);
     ws.user = session.username;
     ws.wantsAck = msg.ack === 1;
+    ws.wantsFail = msg.fail === 1;
     // Tells peers which message formats the most recently used app understands
     await pool.query("UPDATE users SET proto = $1 WHERE id = $2", [ws.wantsAck ? 2 : 1, session.id]);
     if (ws.readyState !== 1) return;
@@ -605,8 +630,8 @@ async function handleSocketMessage(ws, msg) {
     clients.get(ws.user).add(ws);
     ws.send(JSON.stringify({ type: "auth_ok", username: ws.user }));
     pushMessages(ws, await pendingFor(ws.user));
-    const done = await pool.query("DELETE FROM receipts WHERE to_user = $1 RETURNING id", [userHash(ws.user)]);
-    for (const row of done.rows) ws.send(JSON.stringify({ type: "ack", id: row.id, delivered: true }));
+    const done = await pool.query("DELETE FROM receipts WHERE to_user = $1 AND (NOT failed OR $2) RETURNING id, failed", [userHash(ws.user), ws.wantsFail]);
+    for (const row of done.rows) ws.send(JSON.stringify({ type: "ack", id: row.id, delivered: !row.failed, failed: row.failed }));
     return;
   }
   if (!ws.user) return;
@@ -624,6 +649,7 @@ async function handleSocketMessage(ws, msg) {
 wss.on("connection", (ws) => {
   ws.user = null;
   ws.wantsAck = false;
+  ws.wantsFail = false;
   ws.isAlive = true;
   ws.pendingPongs = new Map();
   ws.on("error", () => ws.terminate());
@@ -663,6 +689,8 @@ process.on("unhandledRejection", (e) => console.error("Unhandled rejection:", e 
 pool.on("error", (e) => console.error("DB pool error:", e.message));
 
 initDB().then(() => {
+  sweep();
+  setInterval(sweep, Number(process.env.SWEEP_MS || 3600_000)).unref();
   server.listen(PORT, () => console.log(`Pulse Online Server v4.0 listening on :${PORT}`));
 }).catch((e) => {
   console.error("DB init failed:", e.message);

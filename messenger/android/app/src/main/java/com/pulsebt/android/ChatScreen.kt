@@ -449,7 +449,7 @@ private fun Bubble(
             Icon(Icons.AutoMirrored.Outlined.Reply, null, Modifier.align(Alignment.CenterEnd).size(22.dp), tint = tone.text().copy(alpha = -pull / reach))
         }
         Column(
-            Modifier.align(if (msg.mine) Alignment.CenterEnd else Alignment.CenterStart).offset { IntOffset(pull.roundToInt(), 0) },
+            Modifier.align(if (msg.mine) Alignment.CenterEnd else Alignment.CenterStart).padding(end = if (msg.status == Status.FAILED) 36.dp else 0.dp).offset { IntOffset(pull.roundToInt(), 0) },
             horizontalAlignment = if (msg.mine) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Box {
@@ -504,7 +504,18 @@ private fun Bubble(
                 }
             }
             if (msg.status == Status.FAILED) {
-                Text("Не отправлено. Повторить", Modifier.clip(CircleShape).clickable { store.retry(user, msg) }.padding(horizontal = 8.dp, vertical = 8.dp), color = soft.danger, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text("Не доставлено. Повторить", Modifier.clip(CircleShape).clickable { store.retry(user, msg) }.padding(horizontal = 8.dp, vertical = 8.dp), color = soft.danger, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+        if (msg.status == Status.FAILED) {
+            Box(
+                Modifier.align(Alignment.CenterEnd).size(width = 36.dp, height = 44.dp)
+                    .clickable(onClickLabel = "Отправить ещё раз") { store.retry(user, msg) },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(Modifier.size(22.dp).background(Color(0xFFD93A32), CircleShape), contentAlignment = Alignment.Center) {
+                    Text("!", color = Color.White, fontSize = 15.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
     }
@@ -515,7 +526,7 @@ private fun Footer(msg: OnlineMessage, color: Color, modifier: Modifier = Modifi
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         if (msg.ttl > 0) Icon(Icons.Outlined.Timer, "Исчезнет", Modifier.size(12.dp), tint = color)
         Text((if (msg.edited) "изменено " else "") + When.time(msg.time), color = color, fontSize = 12.sp, lineHeight = 15.sp)
-        if (msg.mine) StatusMark(msg.status, color)
+        if (msg.mine && msg.status != Status.FAILED) StatusMark(msg.status, color)
     }
 }
 

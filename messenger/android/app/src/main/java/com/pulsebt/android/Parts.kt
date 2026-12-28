@@ -30,7 +30,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -174,7 +174,7 @@ fun FilledIcon(icon: ImageVector, label: String, tone: Tone, modifier: Modifier 
 fun StatusMark(status: Status, color: Color) {
     val soft = LocalSoft.current
     val (icon, label) = when (status) {
-        Status.FAILED -> Icons.Outlined.ErrorOutline to "Не отправлено"
+        Status.FAILED -> Icons.Rounded.Error to "Не доставлено"
         Status.SENDING -> Icons.Outlined.Schedule to "Отправляется"
         Status.SENT -> Icons.Rounded.Check to "Отправлено"
         Status.DELIVERED -> Icons.Outlined.CheckCircle to "Доставлено"

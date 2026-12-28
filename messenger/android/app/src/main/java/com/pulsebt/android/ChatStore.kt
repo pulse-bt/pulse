@@ -107,6 +107,11 @@ class ChatStore(
         }
         relay.onMessage = ::receive
         relay.onDelivered = { raise(listOf(it), Status.DELIVERED, null) }
+        relay.onUndelivered = { id ->
+            messages.toMap().forEach { (user, list) ->
+                if (list.any { it.id == id && it.mine && it.status == Status.SENT }) change(id, user, true) { it.copy(status = Status.FAILED) }
+            }
+        }
         relay.onTyping = { if (!isBlocked(it)) typing[it] = System.currentTimeMillis() + 5_000 }
         relay.onSessionEnded = {
             signOut()
