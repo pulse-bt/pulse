@@ -84,18 +84,12 @@ struct ChatView: View {
             .safeAreaInset(edge: .top, spacing: 0) { header }
             .safeAreaInset(edge: .bottom, spacing: 0) { composer }
             .onAppear {
-                // Rows get their real height only once drawn, so the first jump can stop short
-                for wait in [0, 0.15, 0.4] {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
-                        guard scroll.untouched else { return }
-                        proxy.scrollTo("end", anchor: .bottom)
-                        DispatchQueue.main.async { scroll.settle() }
-                    }
-                }
+                proxy.scrollTo("end", anchor: .bottom)
+                scroll.hold(1.5)
             }
             .onChange(of: mesh.messagesByChat[chatId]?.last?.id) { _ in
                 withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { scroll.settle(animated: true) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { scroll.hold(0.6) }
             }
             .onChange(of: focused) { on in
                 guard on else { return }
@@ -744,15 +738,38 @@ struct PhotoViewer: View {
 /// ScrollViewReader stops at the edge of the screen, under the input field. This goes on to the real end.
 @MainActor
 private final class ChatScroll {
-    weak var view: UIScrollView?
-    var untouched: Bool { view.map { !$0.isTracking && !$0.isDecelerating } ?? true }
+    weak var probe: UIView?
+    private var holding: Task<Void, Never>?
+
+    private var view: UIScrollView? {
+        var parent = probe?.superview
+        while let view = parent, !(view is UIScrollView) { parent = view.superview }
+        return parent as? UIScrollView
+    }
+
+    /// Rows get their real height only once drawn, so the end keeps moving for a moment.
+    /// Stays at it for that long, unless a finger takes over.
+    func hold(_ seconds: Double) {
+        holding?.cancel()
+        let end = Date().addingTimeInterval(seconds)
+        holding = Task { @MainActor [weak self] in
+            while !Task.isCancelled, Date() < end {
+                if let view = self?.view, view.isTracking || view.isDecelerating { return }
+                self?.settle()
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+    }
 
     func settle(animated: Bool = false) {
-        guard let view = view, untouched else { return }
+        guard let view = view, !view.isTracking, !view.isDecelerating else { return }
         view.layoutIfNeeded()
         let end = view.contentSize.height + view.adjustedContentInset.bottom - view.bounds.height
         let target = max(end, -view.adjustedContentInset.top)
         guard abs(view.contentOffset.y - target) > 1 else { return }
+        #if DEBUG
+        print("got scroll settle: \(view.contentOffset.y) to \(target), content \(view.contentSize.height)")
+        #endif
         view.setContentOffset(CGPoint(x: view.contentOffset.x, y: target), animated: animated)
     }
 }
@@ -760,21 +777,11 @@ private final class ChatScroll {
 private struct ScrollFinder: UIViewRepresentable {
     let scroll: ChatScroll
 
-    final class Probe: UIView {
-        var found: ((UIScrollView) -> Void)?
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            var parent = superview
-            while let view = parent, !(view is UIScrollView) { parent = view.superview }
-            if let view = parent as? UIScrollView { found?(view) }
-        }
-    }
-
-    func makeUIView(context: Context) -> Probe {
-        let probe = Probe()
+    func makeUIView(context: Context) -> UIView {
+        let probe = UIView()
         probe.isUserInteractionEnabled = false
-        probe.found = { [scroll] in scroll.view = $0 }
+        scroll.probe = probe
         return probe
     }
-    func updateUIView(_ view: Probe, context: Context) {}
+    func updateUIView(_ view: UIView, context: Context) { scroll.probe = view }
 }
