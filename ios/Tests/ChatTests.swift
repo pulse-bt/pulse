@@ -80,6 +80,37 @@ final class ChatTests: XCTestCase {
         }
         try await wait("кружок назад") { back("circle")?.localFile != nil }
 
+        // Polls, votes and pins
+        mesh.sendPoll("Куда идём?", ["В кино", "В парк"], in: chat)
+        try await wait("опрос назад") { back("poll")?.options?.count == 2 }
+        if let poll = back("poll") {
+            mesh.vote(1, poll)
+            XCTAssertEqual(mesh.message(poll.id, in: chat)?.votes, ["me": 1])
+            mesh.pin(poll, in: chat)
+            XCTAssertEqual(mesh.rooms.first { $0.id == chat }?.pinnedId, poll.id)
+        }
+        mesh.sendText("Смотри https://example.com и @echobot", in: chat)
+        XCTAssertEqual(Links.text("Смотри https://example.com и @echobot").runs.compactMap(\.link).count, 2)
+
+        let trip = mesh.createGroup("Тест", ["echobot"])
+        mesh.sendText("Привет всем", in: trip)
+        try await wait("ответ в группе") { mesh.messagesByChat[trip]?.contains { !$0.isFromMe && $0.senderId == "echobot" && $0.text == "Привет всем" } == true }
+        XCTAssertGreaterThanOrEqual(mesh.messagesByChat[trip]?.last { $0.isFromMe }?.status.rank ?? 0, DeliveryStatus.sent.rank)
+        try await shot(NavigationStack { ChatView(chatId: trip) }.environmentObject(mesh).environmentObject(auth), "trip")
+
+        // A group: only members get in, only admins change it
+        let key = "#" + UUID().uuidString.lowercased(), room = MeshManager.onlinePrefix + key
+        mesh.applyGroup(Envelope(k: "group", x: "Чужая", m: ["echobot", "someone"], a: ["echobot"]), key: key, from: "echobot", own: false)
+        XCTAssertNil(mesh.groupRoom(key))
+        mesh.applyGroup(Envelope(k: "group", x: "Поход", m: ["echobot", "iosuser", "someone"], a: ["echobot"]), key: key, from: "echobot", own: false)
+        XCTAssertEqual(mesh.groupRoom(key)?.title, "Поход")
+        mesh.applyGroup(Envelope(k: "group", x: "Взлом", m: ["someone", "iosuser"], a: ["someone"]), key: key, from: "someone", own: false)
+        XCTAssertEqual(mesh.groupRoom(key)?.title, "Поход")
+        mesh.memberLeft("echobot", key)
+        XCTAssertEqual(mesh.groupRoom(key)?.admins, ["iosuser"])
+        XCTAssertTrue(mesh.isAdmin(room))
+        try await shot(GroupView(key: key).environmentObject(mesh).environmentObject(auth), "group")
+
         // Notes stay on the phone
         mesh.sendText("Код от домофона: спросить", in: MeshManager.savedId)
         if let got = back("file") { mesh.forward(got, to: MeshManager.savedId) }
@@ -93,6 +124,9 @@ final class ChatTests: XCTestCase {
         try await shot(RootView().environmentObject(mesh).environmentObject(auth), "list")
         try await wait("доп. юзы") { mesh.loadExtraNames(); return mesh.extraUsernames.count == 7 }
         try await shot(NavigationStack { MyProfileView() }.environmentObject(mesh).environmentObject(auth), "profile")
+        try await shot(NavigationStack { SettingsView() }.environmentObject(mesh).environmentObject(auth), "settings")
+        try await shot(NavigationStack { ProxyView() }.environmentObject(mesh).environmentObject(auth), "proxy")
+        try await shot(BannedView().environmentObject(mesh).environmentObject(auth), "banned")
         try await shot(LazyVGrid(columns: [GridItem(), GridItem()]) { ForEach(Sticker.all.indices, id: \.self) { StickerView(index: $0) } }, "stickers")
 
         // Deleting a message deletes its file, and history survives a restart

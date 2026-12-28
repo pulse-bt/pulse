@@ -25,6 +25,7 @@ struct ChatView: View {
     @State private var pickingFile = false
     @State private var shooting = false
     @State private var circling = false
+    @State private var polling = false
     @State private var stickers = false
     @State private var preparing = false
     @State private var picked: [PhotosPickerItem] = []
@@ -39,6 +40,8 @@ struct ChatView: View {
     private var user: String { mesh.peerUsername(chatId) ?? "" }
     private var tone: PersonTone { mesh.tone(user.isEmpty ? chatId : user) }
     private var profile: RemoteUserProfile? { mesh.profiles[user] }
+    private var group: ChatRoom? { mesh.groupRoom(user) }
+    private var pinned: ChatMessage? { mesh.rooms.first { $0.id == chatId }?.pinnedId.flatMap { mesh.message($0, in: chatId) } }
     private var title: String { profile?.display_name ?? mesh.rooms.first { $0.id == chatId }?.title ?? "@\(user)" }
     private var messages: [ChatMessage] {
         let all = mesh.messagesByChat[chatId] ?? []
@@ -61,7 +64,7 @@ struct ChatView: View {
                         }
                         if msg.kind == "note" { NoteRow(msg: msg).padding(.vertical, 8).id(msg.id) } else {
                         Bubble(
-                            msg: msg, tone: tone, isGroup: user.isEmpty && !saved,
+                            msg: msg, tone: tone, isGroup: user.isEmpty && !saved || group != nil,
                             onReply: { replyTo = msg; editing = nil; focused = true },
                             onEdit: { editing = msg; replyTo = nil; text = msg.text; focused = true },
                             onForward: { forwarding = msg },
@@ -103,7 +106,12 @@ struct ChatView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .background { Color.paper.overlay(tone.fill.opacity(0.05)).ignoresSafeArea() }
-            .safeAreaInset(edge: .top, spacing: 0) { header }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    header
+                    if let msg = pinned { pinBar(msg) { withAnimation { proxy.scrollTo(msg.id, anchor: .center) } } }
+                }
+            }
             .safeAreaInset(edge: .bottom, spacing: 0) { composer }
             .onAppear {
                 proxy.scrollTo("end", anchor: .bottom)
@@ -197,14 +205,15 @@ struct ChatView: View {
         })
         .alert(mesh.notice ?? "", isPresented: Binding(get: { mesh.notice != nil }, set: { if !$0 { mesh.notice = nil } })) { Button("Понятно") {} }
         .sheet(isPresented: $showPerson) {
-            PersonView(username: user, onSearch: { showPerson = false; searching = true }) { showPerson = false }
+            if group != nil { GroupView(key: user) } else { PersonView(username: user, onSearch: { showPerson = false; searching = true }) { showPerson = false } }
         }
+        .sheet(isPresented: $polling) { PollSheet(chatId: chatId) }
         .sheet(item: $forwarding) { ForwardSheet(msg: $0) }
         .overlay { if let msg = photo { PhotoViewer(id: msg.id, data: msg.imageData ?? Data()) { photo = nil }.id(msg.id) } }
         .confirmationDialog("Удалить сообщение?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
             if let msg = deleting {
-                if msg.isFromMe && !user.isEmpty {
-                    Button("Удалить у обоих", role: .destructive) { mesh.delete(msg, forBoth: true) }
+                if msg.isFromMe && !user.isEmpty || mesh.isAdmin(chatId) {
+                    Button(group == nil ? "Удалить у обоих" : "Удалить у всех", role: .destructive) { mesh.delete(msg, forBoth: true) }
                 }
                 Button("Удалить у меня", role: .destructive) { mesh.delete(msg, forBoth: false) }
             }
@@ -225,7 +234,7 @@ struct ChatView: View {
                                 Text(title).font(.system(size: 16, weight: .semibold)).foregroundColor(.ink).lineLimit(1)
                                 if let badge = profile?.shownBadge { BadgeView(badge: badge, size: 16) }
                             }
-                            Text(mesh.typingUntil[user] != nil ? "печатает…" : saved ? "видишь только ты" : profile?.statusText ?? "")
+                            Text(mesh.typingUntil[user] != nil ? "печатает…" : saved ? "видишь только ты" : group.map { $0.left == true ? "ты не в группе" : GroupView.count($0.memberIds.count) } ?? profile?.statusText ?? "")
                                 .font(.system(size: 12)).foregroundColor(mesh.typingUntil[user] != nil ? tone.text : .quiet).lineLimit(1)
                         }
                         Spacer(minLength: 0)
@@ -235,7 +244,7 @@ struct ChatView: View {
                     .contentShape(Capsule())
                     .glass(Capsule(), tint: tone.text)
                 }
-                if !user.isEmpty {
+                if !user.isEmpty && group == nil {
                     Button { focused = false; CallCenter.shared.start(user) } label: { GlassIcon(system: "phone", tint: tone.text) }.accessibilityLabel("Позвонить")
                 }
                 Button { withAnimation(.snappy) { searching.toggle(); query = "" } } label: {
@@ -254,17 +263,62 @@ struct ChatView: View {
         .padding(.bottom, 6)
     }
 
+    private func pinBar(_ msg: ChatMessage, _ show: @escaping () -> Void) -> some View {
+        HStack(spacing: 10) {
+            Button(action: show) {
+                HStack(spacing: 10) {
+                    Image(systemName: "pin.fill").font(.footnote).foregroundColor(tone.text)
+                    Text(msg.text).font(.subheadline).foregroundColor(.ink).lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .frame(height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Закреплено: \(msg.text)")
+            Button { mesh.pin(nil, in: chatId) } label: { Image(systemName: "xmark").font(.footnote).foregroundColor(.quiet).frame(width: 40, height: 44) }.accessibilityLabel("Открепить")
+        }
+        .buttonStyle(.plain).padding(.leading, 16).padding(.trailing, 4).glass(Capsule()).padding(.horizontal, 12).padding(.bottom, 6)
+    }
+
     // MARK: Composer
+
+    /// The word after "@" that is being typed now, in a group
+    private var hints: [String] {
+        guard let room = group, let word = text.split(whereSeparator: { $0 == " " || $0 == "\n" }).last, word.first == "@", text.last?.isWhitespace != true else { return [] }
+        let start = word.dropFirst().lowercased()
+        return room.memberIds.filter { $0 != mesh.myUsername && ($0.hasPrefix(start) || mesh.displayName($0).lowercased().hasPrefix(start)) }.prefix(6).map { $0 }
+    }
 
     private var canSend: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    private var composer: some View {
+    @ViewBuilder private var composer: some View {
+        if group?.left == true {
+            Text("Ты больше не в этой группе").font(.subheadline).foregroundColor(.quiet).frame(maxWidth: .infinity).frame(height: 56)
+        } else { fields }
+    }
+
+    private var fields: some View {
         VStack(spacing: 6) {
+            if !hints.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(hints, id: \.self) { name in
+                            Button { text = String(text.dropLast(text.reversed().prefix { $0 != "@" }.count)) + name + " " } label: {
+                                HStack(spacing: 6) {
+                                    Avatar(name: mesh.displayName(name), tone: mesh.tone(name), photo: mesh.profiles[name]?.avatarImageData, size: 26)
+                                    Text(mesh.displayName(name)).font(.subheadline).foregroundColor(.ink)
+                                }
+                                .padding(.leading, 7).padding(.trailing, 14).frame(height: 44).glass(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
             if let msg = editing ?? replyTo {
                 HStack(spacing: 10) {
                     Image(systemName: editing != nil ? "pencil" : "arrowshape.turn.up.left").foregroundColor(tone.text)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(editing != nil ? "Изменение" : msg.isFromMe ? "Ответ себе" : "Ответ: \(title)").font(.footnote.weight(.semibold)).foregroundColor(tone.text)
+                        Text(editing != nil ? "Изменение" : msg.isFromMe ? "Ответ себе" : "Ответ: \(group == nil ? title : msg.senderName)").font(.footnote.weight(.semibold)).foregroundColor(tone.text)
                         Text(msg.text).font(.footnote).foregroundColor(.quiet).lineLimit(1)
                     }
                     Spacer()
@@ -288,6 +342,7 @@ struct ChatView: View {
                         Button { picking = true } label: { Label("Фото", systemImage: "photo") }
                         Button { pickingMovie = true } label: { Label("Видео", systemImage: "video") }.disabled(preparing)
                         Button { pickingFile = true } label: { Label("Файл", systemImage: "doc") }
+                        if !saved { Button { polling = true } label: { Label("Опрос", systemImage: "chart.bar") } }
                         if UIImagePickerController.isSourceTypeAvailable(.camera) {
                             Button { shoot { shooting = true } } label: { Label("Снять", systemImage: "camera") }.disabled(preparing)
                         }
@@ -382,7 +437,7 @@ struct ChatView: View {
     private func later(_ run: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: run) }
 
     private func typing() {
-        guard focused, canSend, !user.isEmpty, Date().timeIntervalSince(lastTyping) > 3 else { return }
+        guard focused, canSend, !user.isEmpty, group == nil, Date().timeIntervalSince(lastTyping) > 3 else { return }
         lastTyping = Date()
         mesh.onlineRelay.sendTyping(to: user)
     }
@@ -611,7 +666,7 @@ struct Bubble: View {
     @ViewBuilder private var content: some View {
         VStack(alignment: .leading, spacing: 6) {
             if isGroup && !msg.isFromMe {
-                Text(msg.senderName).font(.footnote.weight(.semibold)).foregroundColor(PersonTone(username: msg.senderName).text)
+                Text(msg.senderName).font(.footnote.weight(.semibold)).foregroundColor((online ? mesh.tone(msg.senderId) : PersonTone(username: msg.senderName)).text)
             }
             if let author = msg.forwardedFrom {
                 Label("Переслано: \(author)", systemImage: "arrowshape.turn.up.right").font(.footnote).foregroundColor(soft)
@@ -664,6 +719,9 @@ struct Bubble: View {
                 .buttonStyle(.plain).padding(.horizontal, -7).padding(.top, -3)
                 .accessibilityLabel(here ? "Открыть видео, \(length)" : "Скачать видео")
                 footer.frame(width: 222, alignment: .trailing)
+            } else if msg.kind == "poll" {
+                PollBody(msg: msg, main: main, soft: soft)
+                footer.frame(width: 240, alignment: .trailing)
             } else if msg.kind == "call" {
                 Button { mesh.peerUsername(msg.chatId).map(CallCenter.shared.start) } label: {
                     HStack(spacing: 12) {
@@ -778,6 +836,8 @@ struct Bubble: View {
                 ForEach(["❤️", "👍", "😂", "😮", "😢", "🔥"], id: \.self) { emoji in Button(emoji) { mesh.react(emoji, to: msg) } }
             } label: { Label("Реакция", systemImage: "face.smiling") }
             Button(action: onReply) { Label("Ответить", systemImage: "arrowshape.turn.up.left") }
+            let isPinned = mesh.rooms.first { $0.id == msg.chatId }?.pinnedId == msg.id
+            Button { mesh.pin(isPinned ? nil : msg, in: msg.chatId) } label: { Label(isPinned ? "Открепить" : "Закрепить", systemImage: isPinned ? "pin.slash" : "pin") }
         }
         if msg.isText {
             Button { UIPasteboard.general.string = msg.text } label: { Label("Скопировать", systemImage: "doc.on.doc") }

@@ -67,6 +67,7 @@ struct ChatsView: View {
     @State private var searching = false
     @State private var profileUser: RemoteUserProfile?
     @State private var toDelete: ChatRoom?
+    @State private var grouping = false
     @FocusState private var searchFocused: Bool
 
     private var rooms: [ChatRoom] {
@@ -153,7 +154,8 @@ struct ChatsView: View {
                 path = [mesh.openOnlineChat(username: user.username).id]
             }
         }
-        .confirmationDialog("Удалить чат с этого телефона?", isPresented: Binding(get: { toDelete != nil }, set: { if !$0 { toDelete = nil } }), titleVisibility: .visible) {
+        .sheet(isPresented: $grouping) { NewGroupSheet { path = [$0] } }
+        .confirmationDialog(toDelete.flatMap { mesh.peerUsername($0.id) }.map(MeshManager.isGroupKey) == true ? "Выйти из группы и удалить чат?" : "Удалить чат с этого телефона?", isPresented: Binding(get: { toDelete != nil }, set: { if !$0 { toDelete = nil } }), titleVisibility: .visible) {
             Button("Удалить чат", role: .destructive) { toDelete.map { mesh.deleteRoom(chatId: $0.id) } }
         }
     }
@@ -182,6 +184,7 @@ struct ChatsView: View {
                 .padding(.horizontal, 18).frame(height: 44)
                 .glass(Capsule())
                 Spacer()
+                Button { grouping = true } label: { GlassIcon(system: "person.2") }.accessibilityLabel("Новая группа")
                 Button(action: openSearch) { GlassIcon(system: "magnifyingglass") }.accessibilityLabel("Поиск и новый чат")
             }
         }
@@ -279,6 +282,9 @@ struct ChatRow: View {
         if let user = user, mesh.typingUntil[user] != nil { return Text("печатает…").foregroundColor(tone.text) }
         if let draft = room.draft, !draft.isEmpty {
             return Text("Черновик: ").foregroundColor(.danger) + Text(draft).foregroundColor(.quiet)
+        }
+        if let last = last, let user = user, MeshManager.isGroupKey(user), last.kind != "note" {
+            return Text(last.isFromMe ? "Ты: " : "\(last.senderName): ").foregroundColor(.ink) + Text(last.text).foregroundColor(.quiet)
         }
         return Text(last?.text ?? (room.id == MeshManager.savedId ? "Видишь только ты" : "Нет сообщений")).foregroundColor(.quiet)
     }

@@ -98,6 +98,9 @@ struct ChatMessage: Identifiable, Hashable, Codable {
     var sticker: Int? = nil
     var ready: Bool? = nil       // mine: uploaded, theirs: downloaded
     var lost: Bool? = nil        // the server no longer keeps the file
+    var keep: Bool? = nil        // others still need the file on the server
+    var options: [String]? = nil // a poll
+    var votes: [String: Int]? = nil
 }
 
 struct ChatRoom: Identifiable, Hashable, Codable {
@@ -112,6 +115,9 @@ struct ChatRoom: Identifiable, Hashable, Codable {
     var unread: Int? = nil
     var pinned: Bool? = nil
     var draft: String? = nil
+    var admins: [String]? = nil  // online groups; memberIds holds the usernames
+    var left: Bool? = nil
+    var pinnedId: String? = nil  // a message
 }
 
 struct PulseStory: Identifiable, Hashable, Codable {

@@ -11,6 +11,7 @@ struct PersonView: View {
     let onMessage: () -> Void
     @State private var copied = false
     @State private var confirmClear = false
+    @State private var gallery = false
     @State private var card: Badge?
 
     var body: some View {
@@ -46,6 +47,7 @@ struct PersonView: View {
                 }
                 CardGroup {
                     if mesh.messagesByChat[MeshManager.onlinePrefix + username]?.isEmpty == false {
+                        Button { gallery = true } label: { CardRow(title: "Фото, видео и файлы", icon: "photo.on.rectangle") }
                         Button { confirmClear = true } label: { CardRow(title: "Очистить переписку", icon: "eraser", color: .danger) }
                     }
                     Button { mesh.setBlocked(!blocked, username) } label: {
@@ -67,6 +69,7 @@ struct PersonView: View {
         }
         .onAppear { mesh.withPeer(username, refresh: true) { _ in } }
         .sheet(item: $card) { BadgeCard(badge: $0) }
+        .sheet(isPresented: $gallery) { GalleryView(chatId: MeshManager.onlinePrefix + username) }
         .confirmationDialog("Очистить переписку на этом телефоне?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Очистить", role: .destructive) { mesh.clearChat(chatId: MeshManager.onlinePrefix + username) }
         }

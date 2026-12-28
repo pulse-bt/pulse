@@ -4,7 +4,7 @@ import UIKit
 
 /// What travels inside an end-to-end encrypted "E2E2:" payload. Shared with Android.
 struct Envelope: Codable {
-    var k: String              // text, photo, voice, video, circle, file, sticker, read, edit, del, react
+    var k: String              // text, photo, voice, video, circle, file, sticker, call, poll, read, edit, del, react, vote, pin, group, leave, renamed
     var x: String? = nil       // text, or the emoji of a reaction
     var d: String? = nil       // base64 media
     var r: String? = nil       // id of the message this one refers to
@@ -16,7 +16,14 @@ struct Envelope: Codable {
     var fwd: String? = nil     // original author of a forwarded message
     var f: MediaInfo? = nil    // where the encrypted file is and its key
     var th: String? = nil      // base64 JPEG preview
-    var s: Int? = nil          // sticker number
+    var s: Int? = nil          // sticker number, or the chosen answer of a poll
+    var o: [String]? = nil     // answers of a poll
+    var kp: Int? = nil         // 1: do not remove the file from the server after downloading
+    var g: String? = nil       // the group this belongs to
+    var m: [String]? = nil     // members of the group
+    var a: [String]? = nil     // its admins
+    var to: String? = nil      // copy for my other devices: the chat, a username or "#group"
+    var mid: String? = nil     // ... and the id of the message there
 }
 
 /// Edits, reactions and read marks that still have to reach the server.
@@ -24,6 +31,7 @@ struct OutboxItem: Codable {
     let id: String
     let to: String
     let envelope: Envelope
+    var chat: String? = nil // the envelope is made from the message `envelope.mid` of this chat when it is sent
 }
 
 extension MeshManager {
@@ -71,6 +79,7 @@ extension MeshManager {
 
     /// Loads the peer's profile and key. Callers for one peer are served in order, so messages keep their order.
     func withPeer(_ username: String, refresh: Bool = false, _ done: @escaping (Bool) -> Void) {
+        if Self.isGroupKey(username) { return done(true) }
         let fresh = profileLoadedAt[username].map { Date().timeIntervalSince($0) < 300 } ?? false
         if !refresh, fresh, keyWaiters[username] == nil, crypto.hasECDHKey(for: username) {
             done(true)
@@ -136,13 +145,14 @@ extension MeshManager {
     }
 
     func transmit(_ msg: ChatMessage) {
-        if let user = peerUsername(msg.chatId) { pump(user) }
+        guard let user = peerUsername(msg.chatId) else { return }
+        if Self.isGroupKey(user) { sendToGroup(msg, user) } else { pump(user) }
     }
 
     /// Sends what waits for this person, strictly one by one, so the order never changes.
     /// Ids stay the same on a retry, so the server keeps a single copy.
-    private func pump(_ user: String) {
-        guard !inFlight.contains(user) else { return }
+    func pump(_ user: String) {
+        guard !Self.isGroupKey(user), !inFlight.contains(user) else { return }
         let msg = messagesByChat[Self.onlinePrefix + user]?.first { $0.isFromMe && $0.status == .sending && !$0.waitsForUpload }
         let item = msg == nil ? outbox.first { $0.to == user } : nil
         guard let id = msg?.id ?? item?.id else { return }
@@ -151,7 +161,8 @@ extension MeshManager {
             guard let self = self else { return }
             let drop = {
                 if msg != nil { self.setStatus(id, .failed) }
-                self.outbox.removeAll { $0.id == id }
+                self.outbox.removeAll { $0.id == id && $0.to == user }
+                if item?.chat != nil, !self.outbox.contains(where: { $0.id == id }), let chat = item?.chat, self.message(id, in: chat)?.status == .sending { self.setStatus(id, .failed) }
                 self.saveHistory()
             }
             let next = {
@@ -170,15 +181,16 @@ extension MeshManager {
             var payload: String?
             if let msg = msg {
                 payload = self.payload(for: msg, to: user)
-            } else if let item = item, (self.profiles[user]?.proto ?? 1) >= 2 { // an old app would show it as gibberish
-                payload = self.seal(item.envelope, to: user)
+            } else if let item = item, let env = self.envelope(of: item), (self.profiles[user]?.proto ?? 1) >= (env.g == nil ? 2 : 3) { // an old app would show it as gibberish
+                payload = self.seal(env, to: user)
             }
             guard let body = payload else { drop(); next(); return }
-            self.onlineRelay.sendMessage(id: id, toUsername: user, payload: body, notify: msg != nil) { result in
+            self.onlineRelay.sendMessage(id: id, toUsername: user, payload: body, notify: msg != nil || item?.chat != nil && user != self.myUsername) { result in
                 switch result {
                 case .stored:
                     self.raiseStatus(of: [id], to: .sent)
-                    self.outbox.removeAll { $0.id == id }
+                    self.outbox.removeAll { $0.id == id && $0.to == user }
+                    if let msg = msg { self.copyToMyDevices(msg) }
                     self.saveHistory()
                     next()
                 case .rejected:
@@ -191,21 +203,37 @@ extension MeshManager {
         }
     }
 
+    private func envelope(for msg: ChatMessage) -> Envelope {
+        var env = Envelope(k: "text", x: msg.text)
+        if let image = msg.imageData { env = Envelope(k: "photo", d: image.base64EncodedString()) }
+        if let audio = msg.audioData {
+            env = Envelope(k: "voice", d: audio.base64EncodedString(), dur: msg.duration, w: msg.waveform)
+        }
+        if let kind = msg.kind { // versions 6.0 and 6.1 show the text
+            env = Envelope(k: kind, x: kind == "call" ? ((msg.duration ?? 0) > 0 ? "Звонок" : "Пропущенный звонок") : "\(msg.text). Обнови Pulse, чтобы открыть", dur: msg.duration, f: msg.file, th: msg.preview?.base64EncodedString(), s: msg.sticker)
+        }
+        env.r = msg.replyToId
+        env.rt = msg.replyText
+        env.ttl = msg.ttlSeconds > 0 ? msg.ttlSeconds : nil
+        env.fwd = msg.forwardedFrom
+        env.o = msg.options
+        env.kp = msg.file != nil && (deviceCount > 1 || peerUsername(msg.chatId).map(Self.isGroupKey) == true) ? 1 : nil
+        return env
+    }
+
+    private func envelope(of item: OutboxItem) -> Envelope? {
+        guard let chat = item.chat else { return item.envelope }
+        guard let id = item.envelope.mid, let msg = message(id, in: chat) else { return nil } // deleted meanwhile
+        var env = envelope(for: msg)
+        env.g = item.envelope.g
+        env.to = item.envelope.to
+        env.mid = env.to == nil ? nil : id
+        return env
+    }
+
     private func payload(for msg: ChatMessage, to user: String) -> String? {
         if (profiles[user]?.proto ?? 1) >= 2 {
-            var env = Envelope(k: "text", x: msg.text)
-            if let image = msg.imageData { env = Envelope(k: "photo", d: image.base64EncodedString()) }
-            if let audio = msg.audioData {
-                env = Envelope(k: "voice", d: audio.base64EncodedString(), dur: msg.duration, w: msg.waveform)
-            }
-            if let kind = msg.kind { // versions 6.0 and 6.1 show the text
-                env = Envelope(k: kind, x: kind == "call" ? ((msg.duration ?? 0) > 0 ? "Звонок" : "Пропущенный звонок") : "\(msg.text). Обнови Pulse, чтобы открыть", dur: msg.duration, f: msg.file, th: msg.preview?.base64EncodedString(), s: msg.sticker)
-            }
-            env.r = msg.replyToId
-            env.rt = msg.replyText
-            env.ttl = msg.ttlSeconds > 0 ? msg.ttlSeconds : nil
-            env.fwd = msg.forwardedFrom
-            return seal(env, to: user)
+            return seal(envelope(for: msg), to: user)
         }
         // Apps before 6.0 only understand these three formats
         let (prefix, data): (String, Data) = msg.audioData.map { ("E2E_VOICE:", $0) }
@@ -221,12 +249,32 @@ extension MeshManager {
     }
 
     func sendControl(_ envelope: Envelope, to user: String) {
-        outbox.append(OutboxItem(id: UUID().uuidString, to: user, envelope: envelope))
+        var envelope = envelope
+        if Self.isGroupKey(user) {
+            envelope.g = String(user.dropFirst())
+            for member in groupPeers(user) { outbox.append(OutboxItem(id: UUID().uuidString, to: member, envelope: envelope)) }
+        } else {
+            outbox.append(OutboxItem(id: UUID().uuidString, to: user, envelope: envelope))
+        }
+        if deviceCount > 1 {
+            envelope.to = user
+            outbox.append(OutboxItem(id: UUID().uuidString, to: myUsername, envelope: envelope))
+        }
         saveHistory()
-        pump(user)
+        Set(outbox.map(\.to)).forEach(pump)
+    }
+
+    /// What I write here also appears on my other devices, sealed with my own key
+    func copyToMyDevices(_ msg: ChatMessage) {
+        guard deviceCount > 1, let key = peerUsername(msg.chatId), msg.ttlSeconds == 0 || msg.ttlSeconds >= 60 else { return }
+        outbox.append(OutboxItem(id: UUID().uuidString, to: myUsername, envelope: Envelope(k: "ref", to: key, mid: msg.id), chat: msg.chatId))
+        pump(myUsername)
     }
 
     private func resendUnsent() {
+        for room in rooms where peerUsername(room.id).map(Self.isGroupKey) == true {
+            messagesByChat[room.id]?.filter { $0.isFromMe && $0.status == .sending && !$0.waitsForUpload }.forEach(transmit)
+        }
         let users = Set(rooms.compactMap { peerUsername($0.id) } + outbox.map(\.to))
         users.forEach(pump)
     }
@@ -294,29 +342,79 @@ extension MeshManager {
     }
 
     private func accept(_ id: String, _ from: String, _ envelope: Envelope?) {
+        let own = from == myUsername // written on another device of mine
         let env = envelope ?? Envelope(k: "text", x: "Сообщение из новой версии Pulse. Обновите приложение.")
-        let chatId = Self.onlinePrefix + from
+        guard let key = own ? env.to : env.g.map({ "#" + $0 }) ?? from, !key.isEmpty, !Self.isGroupKey(key) || Self.isGroupId(key) else { return finish(id) }
+        let chatId = Self.onlinePrefix + key
+        let group = Self.isGroupKey(key)
+        if group, !["group", "leave"].contains(env.k) || rooms.contains(where: { $0.id == chatId }) == false, env.k != "group" {
+            guard let room = rooms.first(where: { $0.id == chatId }) else {
+                if !goneGroups.contains(key), !own, env.k != "leave" { // the invitation is still on its way: the server sends this again later
+                    heldGroups.insert(key)
+                    processing.remove(id)
+                    return
+                }
+                return finish(id)
+            }
+            guard own || room.left != true && room.memberIds.contains(from) || env.k == "renamed" else { return finish(id) }
+        }
+        let admin = group && rooms.first { $0.id == chatId }?.admins?.contains(from) == true
+        /// Only the author changes a message
+        func written(_ ref: String?) -> ChatMessage? {
+            guard let ref = ref, let msg = message(ref, in: chatId) else { return nil }
+            return own ? (msg.isFromMe ? msg : nil) : !msg.isFromMe && (!group || msg.senderId == from) ? msg : nil
+        }
+        let who = own ? "me" : from
         switch env.k {
         case "read":
-            raiseStatus(of: env.ids ?? [], to: .read, in: chatId)
+            if own {
+                if let i = rooms.firstIndex(where: { $0.id == chatId }) { rooms[i].unread = 0 }
+            } else { raiseStatus(of: env.ids ?? [], to: .read, in: chatId) }
         case "edit":
-            update(env.r, in: chatId, fromMe: false) { $0.text = env.x ?? $0.text; $0.edited = true }
+            if let msg = written(env.r), let text = env.x { change(msg.id, in: chatId) { $0.text = text; $0.edited = true } }
         case "del":
-            if let ref = env.r { remove(ref, in: chatId, fromMe: false) }
+            if let msg = written(env.r) ?? (admin || own ? env.r.flatMap { message($0, in: chatId) } : nil) { remove(msg.id, in: chatId, fromMe: nil) }
         case "react":
-            update(env.r, in: chatId, fromMe: nil) { $0.reactions = Self.merged($0.reactions, from, env.x) }
+            update(env.r, in: chatId, fromMe: nil) { $0.reactions = Self.merged($0.reactions, who, env.x) }
+        case "vote":
+            update(env.r, in: chatId, fromMe: nil) { msg in
+                guard let options = msg.options, let choice = env.s else { return }
+                var votes = msg.votes ?? [:]
+                votes[who] = options.indices.contains(choice) ? choice : nil
+                msg.votes = votes
+            }
+        case "pin":
+            setPin(env.r, in: chatId)
+        case "group":
+            applyGroup(env, key: key, from: from, own: own)
+        case "leave":
+            if own { rooms.firstIndex { $0.id == chatId }.map { rooms[$0].left = true } } else { memberLeft(from, key) }
+        case "renamed":
+            if let old = env.x { memberRenamed(old, to: from, key) }
         default:
             typingUntil[from] = nil
             let media = env.d.flatMap { Data(base64Encoded: $0) }
             let ttl = max(0, env.ttl ?? 0)
             let file = env.f.flatMap { $0.isValid ? $0 : nil }
-            let known = env.k == "call" || env.k == "sticker" ? env.s.map(Sticker.all.indices.contains) == true : ["video", "circle", "file"].contains(env.k) && file != nil
-            let title = env.k == "call" ? ((env.dur ?? 0) > 0 ? "Звонок" : "Пропущенный звонок") : known ? ChatMessage.title(env.k, file: file, sticker: env.s) : nil
+            let options = env.o.map { $0.prefix(10).map { String($0.prefix(100)) } } ?? []
+            let known: Bool
+            switch env.k {
+            case "call": known = true
+            case "sticker": known = env.s.map(Sticker.all.indices.contains) == true
+            case "poll": known = options.count >= 2
+            default: known = ["video", "circle", "file"].contains(env.k) && file != nil
+            }
+            let title: String?
+            switch env.k {
+            case "call": title = (env.dur ?? 0) > 0 ? "Звонок" : own ? "Звонок без ответа" : "Пропущенный звонок"
+            case "poll": title = known ? env.x.map { String($0.prefix(300)) } : nil
+            default: title = known ? ChatMessage.title(env.k, file: file, sticker: env.s) : nil
+            }
             var msg = ChatMessage(
-                id: id, chatId: chatId, senderId: chatId, senderName: profiles[from]?.display_name ?? "@\(from)",
+                id: own ? env.mid ?? id : id, chatId: chatId, senderId: own ? myId : group ? from : chatId, senderName: own ? myName : profiles[from]?.display_name ?? "@\(from)",
                 text: env.k == "photo" ? "Фото" : env.k == "voice" ? "Голосовое сообщение" : title ?? env.x ?? "Сообщение из новой версии Pulse. Обнови приложение.",
                 imageData: env.k == "photo" ? media : nil, audioData: env.k == "voice" ? media : nil,
-                timestamp: Date(), isFromMe: false, status: .delivered, ttlSeconds: ttl,
+                timestamp: Date(), isFromMe: own, status: own ? .sent : .delivered, ttlSeconds: ttl,
                 expiresAt: ttl > 0 ? Date().addingTimeInterval(TimeInterval(ttl)) : nil
             )
             msg.replyToId = env.r
@@ -324,18 +422,24 @@ extension MeshManager {
             msg.duration = env.dur
             msg.waveform = env.w
             msg.forwardedFrom = env.fwd
+            msg.keep = env.kp == 1 || group ? true : nil
             if known {
                 msg.kind = env.k
-                msg.sticker = env.s
+                msg.sticker = env.k == "sticker" ? env.s : nil
+                msg.options = env.k == "poll" ? Array(options) : nil
                 msg.preview = env.th.flatMap { Data(base64Encoded: $0) }
-                if let file = file, env.k != "sticker" {
+                if let file = file, ["video", "circle", "file"].contains(env.k) {
                     msg.file = file
                     msg.expiresAt = nil // the timer starts when the file is here
                 }
             }
-            deliver(msg, from: from)
+            deliver(msg, from: from, key: key)
             if wantsAutoDownload(msg) { download(msg) }
         }
+        finish(id)
+    }
+
+    private func finish(_ id: String) {
         handledIds.insert(id)
         // Confirm only after the message is safely on disk
         saveHistory(now: true) { [weak self] saved in
@@ -344,19 +448,36 @@ extension MeshManager {
         }
     }
 
-    private func deliver(_ msg: ChatMessage, from: String) {
-        _ = openOnlineChat(username: from)
+    private func deliver(_ msg: ChatMessage, from: String, key: String) {
+        let group = Self.isGroupKey(key)
+        if !group { _ = openOnlineChat(username: key) }
         let isNew = !(messagesByChat[msg.chatId] ?? []).contains { $0.id == msg.id }
         appendMessage(msg)
-        guard isNew else { return }
+        guard isNew, !msg.isFromMe else { return }
         if activeChatId == msg.chatId && UIApplication.shared.applicationState == .active {
-            sendControl(Envelope(k: "read", ids: [msg.id]), to: from)
+            sendRead([msg], key)
             return
         }
-        if let i = rooms.firstIndex(where: { $0.id == msg.chatId }) { rooms[i].unread = (rooms[i].unread ?? 0) + 1 }
+        let i = rooms.firstIndex(where: { $0.id == msg.chatId })
+        if let i = i { rooms[i].unread = (rooms[i].unread ?? 0) + 1 }
         PushManager.clearPlaceholders()
-        if !isMuted(from) {
-            voiceAndNotify.sendLocalNotification(title: msg.senderName, body: msg.text, sound: soundEnabled)
+        let calledMe = group && msg.isText && msg.text.lowercased().range(of: "@\(myUsername)(?![a-z0-9_])", options: .regularExpression) != nil
+        if !isMuted(key) || calledMe {
+            let title = group ? "\(msg.senderName) в «\(i.map { rooms[$0].title } ?? "Группа")»" : msg.senderName
+            voiceAndNotify.sendLocalNotification(title: title, body: msg.text, sound: soundEnabled)
+        }
+    }
+
+    /// In a group only the author learns that the message was read
+    private func sendRead(_ list: [ChatMessage], _ key: String) {
+        guard Self.isGroupKey(key) else { return sendControl(Envelope(k: "read", ids: list.map(\.id)), to: key) }
+        for (author, own) in Dictionary(grouping: list, by: \.senderId) where groupPeers(key).contains(author) {
+            outbox.append(OutboxItem(id: UUID().uuidString, to: author, envelope: Envelope(k: "read", ids: own.map(\.id), g: String(key.dropFirst()))))
+            pump(author)
+        }
+        if deviceCount > 1 {
+            outbox.append(OutboxItem(id: UUID().uuidString, to: myUsername, envelope: Envelope(k: "read", to: key)))
+            pump(myUsername)
         }
     }
 
@@ -366,8 +487,8 @@ extension MeshManager {
         guard let i = rooms.firstIndex(where: { $0.id == chatId }), let count = rooms[i].unread, count > 0 else { return }
         rooms[i].unread = 0
         saveHistory()
-        let ids = (messagesByChat[chatId] ?? []).filter { !$0.isFromMe }.suffix(count).map(\.id)
-        if let user = peerUsername(chatId), !ids.isEmpty { sendControl(Envelope(k: "read", ids: Array(ids)), to: user) }
+        let list = (messagesByChat[chatId] ?? []).filter { !$0.isFromMe && $0.kind != "note" }.suffix(count)
+        if let user = peerUsername(chatId), !list.isEmpty { sendRead(Array(list), user) }
     }
 
     func edit(_ msg: ChatMessage, to text: String) {
@@ -379,7 +500,7 @@ extension MeshManager {
 
     func delete(_ msg: ChatMessage, forBoth: Bool) {
         remove(msg.id, in: msg.chatId, fromMe: nil)
-        if forBoth, msg.isFromMe, let user = peerUsername(msg.chatId) {
+        if forBoth, msg.isFromMe || isAdmin(msg.chatId), let user = peerUsername(msg.chatId) {
             sendControl(Envelope(k: "del", r: msg.id), to: user)
             msg.file.map(FileBox.delete)
         }
@@ -401,6 +522,7 @@ extension MeshManager {
         copy.waveform = msg.waveform
         copy.kind = msg.kind
         copy.sticker = msg.sticker
+        copy.options = msg.options
         copy.forwardedFrom = msg.forwardedFrom ?? (msg.isFromMe ? myName : msg.senderName)
         appendMessage(copy)
         transmit(copy)
@@ -414,7 +536,7 @@ extension MeshManager {
 
     // MARK: Message updates
 
-    private func update(_ id: String?, in chatId: String, fromMe: Bool?, _ change: (inout ChatMessage) -> Void) {
+    func update(_ id: String?, in chatId: String, fromMe: Bool?, _ change: (inout ChatMessage) -> Void) {
         guard let id = id, let i = messagesByChat[chatId]?.firstIndex(where: { $0.id == id }),
               fromMe == nil || messagesByChat[chatId]?[i].isFromMe == fromMe else { return }
         change(&messagesByChat[chatId]![i])

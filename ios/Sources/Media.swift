@@ -230,7 +230,7 @@ extension MeshManager {
     // MARK: Transfers
 
     func upload(_ msg: ChatMessage) {
-        guard msg.waitsForUpload, peerUsername(msg.chatId) != nil, transferTasks[msg.id] == nil, let info = msg.file else { return }
+        guard msg.waitsForUpload, message(msg.id, in: msg.chatId) != nil, peerUsername(msg.chatId) != nil, transferTasks[msg.id] == nil, let info = msg.file else { return }
         guard let source = msg.localFile else { return setStatus(msg.id, .failed) }
         let background = UIApplication.shared.beginBackgroundTask()
         transfers[msg.id] = 0
@@ -274,7 +274,7 @@ extension MeshManager {
                     $0.ready = true
                     if $0.ttlSeconds > 0, $0.expiresAt == nil { $0.expiresAt = Date().addingTimeInterval(TimeInterval($0.ttlSeconds)) }
                 }
-                if !msg.isFromMe { FileBox.delete(info) }
+                if !msg.isFromMe && msg.keep != true { FileBox.delete(info) }
             } catch TransferError.gone {
                 change(msg.id, in: msg.chatId) { $0.lost = true }
             } catch TransferError.offline {
@@ -296,7 +296,7 @@ extension MeshManager {
     func message(_ id: String, in chatId: String) -> ChatMessage? { messagesByChat[chatId]?.first { $0.id == id } }
 
     func wantsAutoDownload(_ msg: ChatMessage) -> Bool {
-        !msg.isFromMe && msg.ready != true && msg.lost != true && (msg.file.map { $0.size <= FileBox.autoLimit } ?? false)
+        (!msg.isFromMe || msg.status.rank >= DeliveryStatus.sent.rank) && msg.ready != true && msg.lost != true && (msg.file.map { $0.size <= FileBox.autoLimit } ?? false)
     }
 
     func resumeTransfers() {

@@ -28,7 +28,7 @@ async function handle(m) {
   if (!m.payload.startsWith("E2E2:")) return console.log("old format from", m.from);
   const env = JSON.parse(open(key, Buffer.from(m.payload.slice(5), "base64")));
   console.log("got", env.k, env.x || "", env.f ? env.f.size + " " + env.f.name : "", env.th ? "preview " + env.th.length : "");
-  if (["read", "react", "edit", "del"].includes(env.k)) return;
+  if (["read", "react", "edit", "del", "vote", "pin", "group", "leave", "renamed"].includes(env.k)) return;
   if (env.f) {
     const total = Math.max(1, Math.ceil(env.f.size / PIECE)), parts = [];
     for (let i = 0; i < total; i++) {
@@ -48,9 +48,9 @@ async function handle(m) {
 }
 
 (async () => {
-  token = (await (await api("POST", "/api/register", { email: "bot@x.test", password: "secret1", username: "echobot", display_name: "Аня", public_key: pub })).json()).token;
+  token = (await (await api("POST", "/api/register", { email: "bot@x.test", password: "secret1", username: "echobot", display_name: "Аня", public_key: pub, device: { name: "Бот", platform: "node" } })).json()).token;
   const ws = new WebSocket("ws://127.0.0.1:8080/ws");
-  ws.on("open", () => ws.send(JSON.stringify({ type: "auth", token, ack: 1, fail: 1 })));
+  ws.on("open", () => ws.send(JSON.stringify({ type: "auth", token, ack: 1, fail: 1, proto: 3 })));
   ws.on("message", (raw) => {
     const m = JSON.parse(raw);
     if (m.type === "auth_ok") console.log("ready");

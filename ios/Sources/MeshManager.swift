@@ -60,7 +60,8 @@ final class MeshManager: NSObject, ObservableObject {
     @Published var transfers: [String: Double] = [:] // message id: 0...1
     @Published var notice: String?
     @Published var linkRequest: LinkRequest?
-    @Published var deviceCount = 1
+    @Published var deviceCount = max(1, UserDefaults.standard.integer(forKey: "pulse_devices")) { didSet { UserDefaults.standard.set(deviceCount, forKey: "pulse_devices") } }
+    var heldGroups: Set<String> = []
     @Published var myBadges: [Badge] = []
     @Published var myBadge: Badge?
     var onSignedOn: (() -> Void)?
@@ -264,10 +265,11 @@ final class MeshManager: NSObject, ObservableObject {
         guard clean != myUsername.lowercased() else { return }
         saveHistory(now: true)
         saveQueue.sync {}
-        let old = storeURL
+        let old = storeURL, oldName = myUsername
         myUsername = clean
         try? FileManager.default.removeItem(at: storeURL)
         try? FileManager.default.moveItem(at: old, to: storeURL)
+        tellGroupsNewName(oldName)
         onlineRelay.connect(username: clean)
     }
 
@@ -502,6 +504,7 @@ final class MeshManager: NSObject, ObservableObject {
     }
 
     func deleteRoom(chatId: String) {
+        if let key = peerUsername(chatId), Self.isGroupKey(key) { leaveGroup(key) }
         forget(messagesByChat[chatId] ?? [])
         rooms.removeAll { $0.id == chatId }
         messagesByChat.removeValue(forKey: chatId)
