@@ -113,6 +113,25 @@ class ChatTest {
         main { store.sendText(trip, "Привет всем", 0, null) }
         wait("ответ в группе") { store.messages[trip].orEmpty().any { !it.mine && it.sender == bot && it.text == "Привет всем" } }
 
+        // Proxies carry the messages too, and nothing goes around a broken one
+        fun used(kind: String) = org.json.JSONObject(java.net.URL("http://10.0.2.2:8083").readText()).getInt(kind)
+        for ((kind, port) in listOf("socks5" to 8081, "http" to 8082)) {
+            val proxy = ProxyServer(kind = kind, host = "10.0.2.2", port = port, user = "user", password = "pass")
+            val before = used(kind)
+            assertNotNull(kind, Net.check(proxy))
+            main { Net.update { ProxySettings(true, proxy.id, listOf(proxy)) } }
+            wait("связь через $kind") { store.relay.link == Link.READY }
+            main { store.sendText(bot, "через $kind", 0, null) }
+            wait("ответ через $kind") { back("text")?.text == "через $kind" }
+            assertTrue("Мимо прокси $kind", used(kind) >= before + 2)
+            assertEquals(null, Net.check(proxy.copy(password = "wrong")))
+            main { Net.update { it.copy(list = listOf(proxy.copy(password = "wrong"))) } }
+            wait("отказ $kind") { store.relay.link == Link.FAILED }
+            assertTrue(main { !store.relay.isConnected })
+        }
+        main { Net.update { it.copy(on = false) } }
+        wait("снова напрямую") { store.relay.isConnected }
+
         // Notes stay on the phone
         main { store.sendText(ChatStore.SAVED, "Код от домофона: спросить", 0, null); store.forward(video, ChatStore.SAVED) }
         wait("заметки") { store.messages[ChatStore.SAVED].orEmpty().size == 2 }

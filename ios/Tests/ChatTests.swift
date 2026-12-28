@@ -129,6 +129,32 @@ final class ChatTests: XCTestCase {
         try await shot(BannedView().environmentObject(mesh).environmentObject(auth), "banned")
         try await shot(LazyVGrid(columns: [GridItem(), GridItem()]) { ForEach(Sticker.all.indices, id: \.self) { StickerView(index: $0) } }, "stickers")
 
+        // Proxies carry the messages too, and nothing goes around a broken one
+        func used(_ kind: String) async throws -> Int {
+            let (data, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:8083")!)
+            return (try JSONSerialization.jsonObject(with: data) as? [String: Int])?[kind] ?? 0
+        }
+        for (kind, port) in [(ProxyServer.Kind.socks5, 8081), (.http, 8082)] {
+            var proxy = ProxyServer(kind: kind, host: "127.0.0.1", port: port, user: "user", password: "pass")
+            let before = try await used(kind.rawValue)
+            let answer = await Net.check(proxy)
+            XCTAssertNotNil(answer, "\(kind)")
+            Net.shared.update { $0.list = [proxy]; $0.chosen = proxy.id; $0.on = true }
+            try await wait("связь через \(kind)") { mesh.onlineRelay.link == .ready }
+            mesh.sendText("через \(kind)", in: chat)
+            try await wait("ответ через \(kind)") { back("text")?.text == "через \(kind)" }
+            let after = try await used(kind.rawValue)
+            XCTAssertGreaterThanOrEqual(after, before + 2, "WebSocket мимо прокси \(kind)")
+            proxy.password = "wrong"
+            let wrong = await Net.check(proxy)
+            XCTAssertNil(wrong)
+            Net.shared.update { $0.list = [proxy] }
+            try await wait("отказ \(kind)") { mesh.onlineRelay.link == .failed }
+            XCTAssertFalse(mesh.onlineRelay.isConnected)
+        }
+        Net.shared.update { $0.on = false }
+        try await wait("снова напрямую") { mesh.onlineRelay.isConnected }
+
         // Deleting a message deletes its file, and history survives a restart
         let gone = back("video")?.localFile
         if let msg = back("video") { mesh.delete(msg, forBoth: false) }

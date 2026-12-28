@@ -76,10 +76,11 @@ jobs:
       - name: Server and films
         run: |
           brew install -q xcodegen ffmpeg
+          echo '127.0.0.1 pulse.test' | sudo tee -a /etc/hosts # iOS may keep plain loopback away from a proxy
           bash test/run.sh && node test/limits.js && node test/api.js
           bash test/films.sh /tmp/pulse-films; mkdir -p /tmp/pulse-shots
           cd ios
-          sed -i '' 's#https://pulsebt-chat.duckdns.org#http://127.0.0.1:8080#; s#wss://pulsebt-chat.duckdns.org#ws://127.0.0.1:8080#' Sources/*.swift
+          sed -i '' 's#https://pulsebt-chat.duckdns.org#http://pulse.test:8080#; s#wss://pulsebt-chat.duckdns.org#ws://pulse.test:8080#' Sources/*.swift
           ! grep -rn duckdns Sources
           /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" Sources/Info.plist
           sed -i '' 's/: "NO"/: "YES"/' project.yml

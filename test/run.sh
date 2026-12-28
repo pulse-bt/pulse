@@ -9,3 +9,4 @@ for i in $(seq 30); do curl -fs localhost:8080/health && break; sleep 1; done
 nohup node bot.js > bot.log 2>&1 &
 for i in $(seq 30); do grep -q ready bot.log && break; sleep 1; done
 grep ready bot.log
+nohup node proxy.js > proxy.log 2>&1 &
