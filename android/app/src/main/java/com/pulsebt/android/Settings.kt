@@ -377,7 +377,7 @@ private fun DevicesPage(store: ChatStore) {
     fun load() = Api.call("GET", "/api/sessions") { answer -> error = answer.error; answer.list?.let { list = it; store.countDevices() } }
     LaunchedEffect(store.linkRequest) { load() }
     val all = list
-    if (all == null && error == null) CircularProgressIndicator(Modifier.padding(top = 60.dp).size(28.dp).align(Alignment.CenterHorizontally), color = soft.brand)
+    if (all == null && error == null) CircularProgressIndicator(Modifier.fillMaxWidth().padding(top = 60.dp).wrapContentWidth().size(28.dp), color = soft.brand)
     if (all != null) CardGroup {
         all.forEach { item ->
             val linked = item.optBoolean("linked", true)
