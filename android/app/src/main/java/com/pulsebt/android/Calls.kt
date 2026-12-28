@@ -687,6 +687,16 @@ fun CallScreen(store: ChatStore, answerNow: Boolean, onAnswered: () -> Unit) {
     val video = Calls.remoteVideo.takeIf { Calls.peerCameraOn }
     val answer = rememberAccess(Manifest.permission.RECORD_AUDIO, NO_MIC) { Calls.answer() }
     val camera = rememberAccess(Manifest.permission.CAMERA, "Разреши Pulse доступ к камере") { Calls.toggleCamera() }
+    // The call is always dark, so the clock and the signal above it are white
+    val root = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(root) {
+        var context = root.context
+        while (context is android.content.ContextWrapper && context !is android.app.Activity) context = context.baseContext
+        val bars = (context as? android.app.Activity)?.window?.let { androidx.core.view.WindowCompat.getInsetsController(it, root) }
+        val before = bars?.isAppearanceLightStatusBars
+        bars?.isAppearanceLightStatusBars = false
+        onDispose { if (before != null) bars.isAppearanceLightStatusBars = before }
+    }
     LaunchedEffect(answerNow, stage) { if (answerNow && stage == Calls.Stage.INCOMING) { onAnswered(); answer() } }
     // With a picture of the other person nothing stays in front of it for long
     var shown by remember { mutableStateOf(true) }
