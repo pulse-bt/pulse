@@ -297,6 +297,15 @@ private fun Main(store: ChatStore, theme: String, version: String, onTheme: (Str
             }
         }
         if (copyNote.isNotEmpty()) Hint(copyNote)
+        var changing by remember { mutableStateOf<Boolean?>(null) } // true: the address
+        changing?.let { AccountSheet(auth, it) { changing = null } }
+        if (signedIn) {
+            Section("Аккаунт")
+            CardGroup {
+                CardRow("Сменить пароль", Icons.Outlined.Key, onClick = { changing = false }) { Arrow() }
+                CardRow("Сменить почту", Icons.Outlined.Mail, onClick = { changing = true }) { Arrow() }
+            }
+        }
         Spacer(Modifier.height(8.dp))
         CardGroup {
             CardRow(if (signedIn) "Выйти" else "Войти в аккаунт", Icons.AutoMirrored.Outlined.Logout, if (signedIn) soft.danger else soft.ink, { if (signedIn) leaving = true else auth.logout() })
@@ -636,6 +645,58 @@ fun BannedScreen(onClose: () -> Unit) {
 @Composable
 private fun Signs(text: String?) = Box(Modifier.fillMaxWidth().background(LocalSoft.current.card, androidx.compose.foundation.shape.RoundedCornerShape(24.dp)).padding(vertical = 24.dp, horizontal = 10.dp), contentAlignment = Alignment.Center) {
     Text(text ?: "…", fontSize = 26.sp, lineHeight = 36.sp, textAlign = TextAlign.Center)
+}
+
+/** A new password by a code from the mail, or a new address by two codes */
+@Composable
+private fun AccountSheet(auth: AuthManager, address: Boolean, onClose: () -> Unit) {
+    val soft = LocalSoft.current
+    var step by remember { mutableIntStateOf(0) }
+    var to by remember { mutableStateOf("") }
+    var mail by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    var fresh by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var again by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val digits = KeyboardOptions(keyboardType = KeyboardType.Number)
+    val done: (String?) -> Unit = { busy = false; error = it; if (it == null) step = 2 }
+    ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = soft.paper) {
+        Column(Modifier.imePadding().padding(horizontal = 22.dp).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(if (step == 2) (if (address) "Почта изменена" else "Пароль изменён") else if (address) "Сменить почту" else "Сменить пароль", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+            when (step) {
+                0 -> {
+                    Text(if (address) "Отправим код на старую и на новую почту" else "Отправим код на почту аккаунта", color = soft.quiet)
+                    if (address) SoftField(mail, { mail = it.trim() }, "Новая почта", keyboard = KeyboardOptions(keyboardType = KeyboardType.Email))
+                }
+                1 -> {
+                    Text(if (address) "Код действует 10 минут" else "Код отправлен на $to и действует 10 минут", color = soft.quiet)
+                    SoftField(code, { code = it.filter(Char::isDigit).take(6) }, if (address) "Код с $to" else "Код из письма", keyboard = digits)
+                    if (address) SoftField(fresh, { fresh = it.filter(Char::isDigit).take(6) }, "Код с новой почты", keyboard = digits)
+                    else {
+                        SoftField(password, { password = it }, "Новый пароль, от 6 символов", keyboard = secret, visual = PasswordVisualTransformation())
+                        SoftField(again, { again = it }, "Ещё раз", keyboard = secret, visual = PasswordVisualTransformation())
+                        if (again.isNotEmpty() && again != password) Text("Пароли не совпадают", color = soft.danger, fontSize = 13.sp)
+                    }
+                    Text("На других устройствах нужно будет войти заново", color = soft.quiet, fontSize = 13.sp)
+                }
+                else -> Text("Этот телефон остался в аккаунте, остальные вышли", color = soft.quiet)
+            }
+            error?.let { Text(it, color = soft.danger, fontSize = 13.sp) }
+            when (step) {
+                0 -> BigButton("Отправить код", !busy && (!address || "@" in mail)) {
+                    busy = true
+                    auth.askAccountCode(mail.takeIf { address }) { where, problem -> busy = false; error = problem; if (problem == null) { to = where ?: ""; step = 1 } }
+                }
+                1 -> BigButton("Сменить", !busy && code.length == 6 && if (address) fresh.length == 6 else password.length >= 6 && password == again) {
+                    busy = true
+                    if (address) auth.changeEmail(code, fresh, mail, done) else auth.changePassword(code, password, done)
+                }
+                else -> BigButton("Готово", soft = true, onClick = onClose)
+            }
+        }
+    }
 }
 
 @Composable

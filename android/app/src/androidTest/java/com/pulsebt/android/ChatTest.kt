@@ -338,7 +338,14 @@ class ChatTest {
         assertTrue(main { Calls.muted && Calls.loud })
         tap("Камера")
         wait("камера", 20) { Calls.cameraOn }
-        Thread.sleep(3_000)
+        // The picture is sharp from the start, not only after a while
+        var bytes = phone("").getLong("bytes")
+        repeat(6) { half ->
+            Thread.sleep(500)
+            val now = phone("")
+            android.util.Log.i("TestRunner", "start ${(half + 1) * 500} ms: ${now.getInt("width")}x${now.getInt("height")}, ${(now.getLong("bytes") - bytes) * 8 / 500} kbit/s")
+            bytes = now.getLong("bytes")
+        }
         shot("call-video")
         assertEquals(1, phone("").getInt("camera"))
         Thread.sleep(5_000)

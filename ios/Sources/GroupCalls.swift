@@ -321,10 +321,18 @@ final class GroupCall: NSObject, ObservableObject {
         let rate = thrift ? 150_000 : many <= 1 ? 1_500_000 : many <= 3 ? 600_000 : 250_000
         for link in links.values {
             link.sender?.track = cameraOn ? videoTrack : nil // nothing is sent until the camera is on
-            guard let sender = link.sender, cameraOn else { continue }
+            guard let sender = link.sender, cameraOn else {
+                if link.pace != 0 { link.pace = 0; _ = link.pc.setBweMinBitrateBps(30_000, currentBitrateBps: nil, maxBitrateBps: 2_000_000) }
+                continue
+            }
+            if link.pace != rate { // starts at full quality instead of climbing to it
+                link.pace = rate
+                _ = link.pc.setBweMinBitrateBps(NSNumber(value: rate / 3), currentBitrateBps: NSNumber(value: rate), maxBitrateBps: NSNumber(value: rate + 200_000))
+            }
             let now = sender.parameters
-            now.degradationPreference = NSNumber(value: RTCDegradationPreference.balanced.rawValue)
+            now.degradationPreference = NSNumber(value: RTCDegradationPreference.maintainResolution.rawValue)
             now.encodings.forEach {
+                $0.minBitrateBps = NSNumber(value: rate / 3)
                 $0.maxBitrateBps = NSNumber(value: rate)
                 $0.maxFramerate = NSNumber(value: thrift || many > 3 ? 15 : 24)
                 $0.scaleResolutionDownBy = NSNumber(value: thrift || many > 3 ? 2.0 : 1.0)
@@ -422,6 +430,7 @@ final class GroupCall: NSObject, ObservableObject {
         private(set) var pc: RTCPeerConnection!
         var sender: RTCRtpSender?
         var live = false
+        var pace = 0 // bits per second the picture was started with
         private(set) var ready = false
         private var early: [RTCIceCandidate] = []
         private weak var home: GroupCall?

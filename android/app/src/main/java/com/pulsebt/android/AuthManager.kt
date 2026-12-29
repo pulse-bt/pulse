@@ -164,6 +164,35 @@ class AuthManager(context: Context, private val secure: SecureStore, private val
             }
         }
 
+    // A new password or address. The copy of the chats is sealed with both, so it is sealed again
+
+    val address get() = email
+
+    fun askAccountCode(newEmail: String?, done: (to: String?, error: String?) -> Unit) =
+        Api.call("POST", "/api/account/code", JSONObject().apply { if (newEmail != null) put("email", newEmail) }) { done(it.dict.str("to"), it.error) }
+
+    fun changePassword(code: String, password: String, done: (String?) -> Unit) = loadBackup { copy, _ ->
+        Api.call("PUT", "/api/account/password", JSONObject().put("code", code).put("password", password)) { answer ->
+            if (answer.ok) {
+                secure.put("backup_secret", password.toByteArray())
+                if (copy != null) uploadBackup(copy) {}
+            }
+            done(answer.error)
+        }
+    }
+
+    fun changeEmail(code: String, fresh: String, newEmail: String, done: (String?) -> Unit) = loadBackup { copy, _ ->
+        Api.call("PUT", "/api/account/email", JSONObject().put("code", code).put("fresh", fresh).put("email", newEmail)) { answer ->
+            if (answer.ok) {
+                email = answer.dict.str("email") ?: newEmail
+                secure.put("email", email.toByteArray())
+                crypto.remember(email)
+                if (copy != null) uploadBackup(copy) {}
+            }
+            done(answer.error)
+        }
+    }
+
     fun deleteAccount(password: String, done: (String?) -> Unit) = Api.call("DELETE", "/api/account", JSONObject().put("password", password)) { done(it.error) }
 
     fun syncProfile(username: String, name: String, bio: String, avatar: String, photo: String?, color: String, done: (String?) -> Unit) {

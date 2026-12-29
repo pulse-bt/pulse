@@ -337,10 +337,18 @@ object GroupCalls {
         links.values.forEach { link ->
             val sender = link.sender ?: return@forEach
             sender.setTrack(if (cameraOn) videoTrack else null, false) // nothing is sent until the camera is on
-            if (!cameraOn) return@forEach
+            if (!cameraOn) {
+                if (link.pace != 0) { link.pace = 0; link.pc?.setBitrate(30_000, null, 2_000_000) }
+                return@forEach
+            }
+            if (link.pace != rate) { // starts at full quality instead of climbing to it
+                link.pace = rate
+                link.pc?.setBitrate(rate / 3, rate, rate + 200_000)
+            }
             val now = sender.parameters
-            now.degradationPreference = RtpParameters.DegradationPreference.BALANCED
+            now.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
             now.encodings.forEach {
+                it.minBitrateBps = rate / 3
                 it.maxBitrateBps = rate
                 it.maxFramerate = if (thrift || many > 3) 15 else 24
                 it.scaleResolutionDownBy = if (thrift || many > 3) 2.0 else 1.0
@@ -437,6 +445,7 @@ object GroupCalls {
         var sender: RtpSender? = null
         var live = false
         var answered = false
+        var pace = 0 // bits per second the picture was started with
         private var ready = false
         private val early = mutableListOf<IceCandidate>()
 

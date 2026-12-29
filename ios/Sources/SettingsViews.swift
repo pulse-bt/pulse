@@ -37,6 +37,7 @@ struct SettingsView: View {
     @AppStorage(Pref.lowBattery) private var lowBattery = true
     @AppStorage(Pref.hideIP) private var hideIP = false
     @AppStorage(Pref.thrift) private var thrift = false
+    @State private var changing: AccountSheet.What?
     @AppStorage(Pref.who) private var who = "chats"
     @AppStorage(Pref.calm) private var calm = false
     @AppStorage(Pref.lock) private var lock = false
@@ -125,6 +126,13 @@ struct SettingsView: View {
                     }
                     if !auth.statusMessage.isEmpty { Text(auth.statusMessage).font(.footnote).foregroundColor(.quiet).padding(.horizontal, 18) }
                 }
+                if auth.isAuthenticated {
+                    CardGroup {
+                        Button { changing = .password } label: { CardRow(title: "Сменить пароль", icon: "key") }
+                        Button { changing = .email } label: { CardRow(title: "Сменить почту", icon: "envelope") }
+                    }
+                    .padding(.top, 22)
+                }
                 CardGroup {
                     Button { confirmExit = true } label: {
                         CardRow(title: auth.isAuthenticated ? "Выйти" : "Войти в аккаунт", icon: "rectangle.portrait.and.arrow.right", color: auth.isAuthenticated ? .danger : .ink)
@@ -141,6 +149,7 @@ struct SettingsView: View {
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $warnBackground) { BackgroundCallsSheet { background = true; CallKeeper.shared.refresh() } }
         .sheet(isPresented: $deleting) { DeleteAccountSheet() }
+        .sheet(item: $changing) { AccountSheet(what: $0) }
         .sheet(isPresented: $walls) { WallSheet(chat: nil, tone: mesh.myTone) }
         .confirmationDialog(auth.isAuthenticated ? "Выйти из аккаунта? Чаты останутся на телефоне и откроются, когда ты войдёшь снова." : "Перейти ко входу?", isPresented: $confirmExit, titleVisibility: .visible) {
             Button(auth.isAuthenticated ? "Выйти" : "Продолжить", role: auth.isAuthenticated ? .destructive : nil) {
@@ -253,6 +262,78 @@ struct BackgroundCallsSheet: View {
         }
         .multilineTextAlignment(.center).padding(.horizontal, 22).frame(maxHeight: .infinity, alignment: .top)
         .background(Color.paper.ignoresSafeArea()).presentationDetents([.height(440)])
+    }
+}
+
+/// A new password by a code from the mail, or a new address by two codes
+struct AccountSheet: View {
+    enum What: String, Identifiable { case password, email; var id: String { rawValue } }
+    @EnvironmentObject var mesh: MeshManager
+    @EnvironmentObject var auth: AuthManager
+    @Environment(\.dismiss) private var dismiss
+    let what: What
+    @State private var step = 0
+    @State private var to = ""
+    @State private var mail = ""
+    @State private var code = ""
+    @State private var fresh = ""
+    @State private var password = ""
+    @State private var again = ""
+    @State private var busy = false
+    @State private var error: String?
+
+    private var address: Bool { what == .email }
+    private var title: String {
+        if step == 2 { return address ? "Почта изменена" : "Пароль изменён" }
+        return address ? "Сменить почту" : "Сменить пароль"
+    }
+    private var ready: Bool {
+        if step == 0 { return !address || mail.contains("@") }
+        return code.count == 6 && (address ? fresh.count == 6 : password.count >= 6 && password == again)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(title).font(.title2.weight(.semibold)).foregroundColor(.ink).padding(.top, 34)
+                if step == 0 {
+                    Text(address ? "Отправим код на старую и на новую почту" : "Отправим код на почту аккаунта").foregroundColor(.quiet)
+                    if address { TextField("Новая почта", text: $mail).keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled().modifier(FieldStyle()) }
+                } else if step == 1 {
+                    Text(address ? "Код действует 10 минут" : "Код отправлен на \(to) и действует 10 минут").foregroundColor(.quiet)
+                    TextField(address ? "Код с \(to)" : "Код из письма", text: $code).keyboardType(.numberPad).modifier(FieldStyle())
+                    if address { TextField("Код с новой почты", text: $fresh).keyboardType(.numberPad).modifier(FieldStyle()) } else {
+                        SecureField("Новый пароль, от 6 символов", text: $password).textContentType(.newPassword).modifier(FieldStyle())
+                        SecureField("Ещё раз", text: $again).textContentType(.newPassword).modifier(FieldStyle())
+                        if !again.isEmpty, again != password { Text("Пароли не совпадают").font(.footnote).foregroundColor(.danger) }
+                    }
+                    Text("На других устройствах нужно будет войти заново").font(.footnote).foregroundColor(.quiet)
+                } else { Text("Этот телефон остался в аккаунте, остальные вышли").foregroundColor(.quiet) }
+                if let error = error { Text(error).font(.footnote).foregroundColor(.danger) }
+                WideButton(title: step == 0 ? "Отправить код" : step == 1 ? "Сменить" : "Готово", busy: busy, action: run).disabled(step < 2 && !ready).opacity(step < 2 && !ready ? 0.5 : 1)
+            }
+            .padding(.horizontal, 22).padding(.bottom, 24)
+        }
+        .background(Color.paper.ignoresSafeArea()).presentationDetents([.medium, .large])
+    }
+
+    private func run() {
+        if step == 2 { return dismiss() }
+        busy = true
+        Task {
+            let clean = mail.trimmingCharacters(in: .whitespaces)
+            if step == 0 {
+                let sent = await auth.askAccountCode(newEmail: address ? clean : nil)
+                to = sent.to
+                error = sent.error
+            } else if address {
+                error = await auth.changeEmail(code: code, fresh: fresh, newEmail: clean, crypto: mesh.crypto)
+            } else {
+                error = await auth.changePassword(code: code, password: password)
+            }
+            busy = false
+            if error == nil { step += 1 }
+        }
     }
 }
 

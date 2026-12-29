@@ -157,6 +157,43 @@ final class AuthManager: ObservableObject {
         return answer.ok
     }
 
+    // A new password or address. The copy of the chats is sealed with both, so it is sealed again
+
+    func askAccountCode(newEmail: String?) async -> (to: String, error: String?) {
+        let answer = await API.call("POST", "/api/account/code", newEmail.map { ["email": $0] } ?? [:])
+        return (answer.dict["to"] as? String ?? "", answer.error)
+    }
+
+    private func openCopy() async -> Data? {
+        let answer = await API.call("GET", "/api/backup")
+        guard let key = backupKey, let sealed = (answer.dict["encrypted_blob"] as? String).flatMap({ Data(base64Encoded: $0) }), let box = try? AES.GCM.SealedBox(combined: sealed) else { return nil }
+        return try? AES.GCM.open(box, using: key)
+    }
+    private func sealCopy(_ copy: Data?) async {
+        guard let copy = copy, let key = backupKey, let sealed = try? AES.GCM.seal(copy, using: key).combined else { return }
+        _ = await API.call("PUT", "/api/backup", ["encrypted_blob": sealed.base64EncodedString()])
+    }
+
+    func changePassword(code: String, password: String) async -> String? {
+        let copy = await openCopy()
+        let answer = await API.call("PUT", "/api/account/password", ["code": code, "password": password])
+        guard answer.ok else { return answer.error }
+        KeychainHelper.save(password, key: "pulse_backup_secret")
+        await sealCopy(copy)
+        return nil
+    }
+
+    func changeEmail(code: String, fresh: String, newEmail: String, crypto: CryptoHelper) async -> String? {
+        let copy = await openCopy()
+        let answer = await API.call("PUT", "/api/account/email", ["code": code, "fresh": fresh, "email": newEmail])
+        guard answer.ok else { return answer.error }
+        email = answer.dict["email"] as? String ?? newEmail
+        KeychainHelper.save(email, key: "pulse_email")
+        crypto.remember(account: email)
+        await sealCopy(copy)
+        return nil
+    }
+
     func deleteAccount(password: String) async -> String? {
         let answer = await API.call("DELETE", "/api/account", ["password": password])
         return answer.error

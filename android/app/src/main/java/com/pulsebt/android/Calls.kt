@@ -493,6 +493,7 @@ object Calls {
         if (cameraOn) {
             stopCamera()
             videoSender?.setTrack(null, false)
+            pc?.setBitrate(30_000, null, 4_000_000)
             cameraOn = false
             localVideo = null
             send(signal("cam").put("on", false))
@@ -510,13 +511,16 @@ object Calls {
         send(signal("cam").put("on", true))
     }
 
-    /** Without this the picture starts at 300 kbit/s, and every weak moment is paid for with sharpness alone */
+    /**
+     * Without this the picture starts at 300 kbit/s and gets sharp only slowly. Now it starts at full quality and keeps its size:
+     * when the network is weak, there are fewer frames, not a blurred picture
+     */
     private fun sharpen() {
-        pc?.setBitrate(null, 1_500_000, 4_000_000)
+        pc?.setBitrate(500_000, 2_500_000, 4_000_000)
         val sender = videoSender ?: return
         val now = sender.parameters
-        now.degradationPreference = RtpParameters.DegradationPreference.BALANCED
-        now.encodings.forEach { it.maxBitrateBps = 3_500_000; it.maxFramerate = 30 }
+        now.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+        now.encodings.forEach { it.minBitrateBps = 500_000; it.maxBitrateBps = 3_500_000; it.maxFramerate = 30 }
         sender.parameters = now
     }
 

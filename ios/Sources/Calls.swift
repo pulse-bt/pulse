@@ -465,6 +465,7 @@ final class CallCenter: NSObject, ObservableObject {
         if cameraOn {
             capturer?.stopCapture()
             videoSender?.track = nil
+            _ = pc?.setBweMinBitrateBps(30_000, currentBitrateBps: nil, maxBitrateBps: 4_000_000)
             cameraOn = false
             localVideo = nil
             send(CallSignal(t: "cam", on: false))
@@ -484,13 +485,14 @@ final class CallCenter: NSObject, ObservableObject {
         }
     }
 
-    /// Without this the picture starts at 300 kbit/s, and every weak moment is paid for with sharpness alone
+    /// Without this the picture starts at 300 kbit/s and gets sharp only slowly. Now it starts at full quality and keeps its size:
+    /// when the network is weak, there are fewer frames, not a blurred picture
     private func sharpen() {
-        _ = pc?.setBweMinBitrateBps(nil, currentBitrateBps: 1_500_000, maxBitrateBps: 4_000_000)
+        _ = pc?.setBweMinBitrateBps(500_000, currentBitrateBps: 2_500_000, maxBitrateBps: 4_000_000)
         guard let sender = videoSender else { return }
         let now = sender.parameters
-        now.degradationPreference = NSNumber(value: RTCDegradationPreference.balanced.rawValue)
-        now.encodings.forEach { $0.maxBitrateBps = 3_500_000; $0.maxFramerate = 30 }
+        now.degradationPreference = NSNumber(value: RTCDegradationPreference.maintainResolution.rawValue)
+        now.encodings.forEach { $0.minBitrateBps = 500_000; $0.maxBitrateBps = 3_500_000; $0.maxFramerate = 30 }
         sender.parameters = now
     }
 
