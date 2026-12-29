@@ -48,7 +48,7 @@ struct LinkView: View {
                 } else {
                     Button("Другого устройства нет") { withAnimation(.snappy) { replacing = true } }.foregroundColor(.brand).frame(minHeight: 44).padding(.top, 16)
                 }
-                Button("Выйти") { mesh.signOut(); auth.signOut() }.foregroundColor(.danger).frame(minHeight: 44)
+                Button("Выйти") { Accounts.shared.current.signOut() }.foregroundColor(.danger).frame(minHeight: 44)
             }
             .buttonStyle(.plain).padding(.horizontal, 24).padding(.top, 72)
         }
@@ -68,7 +68,7 @@ struct LetInSheet: View {
     var body: some View {
         VStack(spacing: 12) {
             Text("Новый вход в аккаунт").font(.title2.weight(.semibold)).foregroundColor(.ink).padding(.top, 34)
-            Text(request.name).foregroundColor(.quiet)
+            Text(Slot.all.count > 1 ? "\(request.name), @\(mesh.myUsername)" : request.name).foregroundColor(.quiet)
             Text(mesh.crypto.linkCode(request.key) ?? "…").font(.system(size: 28)).lineLimit(2).minimumScaleFactor(0.6)
                 .frame(maxWidth: .infinity).padding(.vertical, 20).background(Color.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
             Text("Впускай, только если это ты и на том экране такие же знаки. Если это не ты, отклони и смени пароль.").font(.footnote).foregroundColor(.quiet)
@@ -88,7 +88,7 @@ struct LetInSheet: View {
     private func run(_ method: String, _ action: String, _ body: [String: Any]?) {
         busy = true
         Task {
-            let answer = await API.call(method, "/api/sessions/\(request.id)\(action)", body)
+            let answer = await API.call(method, "/api/sessions/\(request.id)\(action)", body, token: mesh.token)
             busy = false
             if let problem = answer.error { error = problem } else { mesh.countDevices(); dismiss() }
         }

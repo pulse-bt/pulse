@@ -52,7 +52,9 @@ final class GroupCall: NSObject, ObservableObject {
     private var front = true
 
     private var calls: CallCenter { .shared }
-    private var mesh: MeshManager? { calls.mesh }
+    private var mesh: MeshManager? { calls.shown }
+    /// Another account came to the screen
+    func forget() { running = [:] }
     var isOn: Bool { stage == .on }
     var isBusy: Bool { stage != .idle }
     var seats: [Seat] { running[key] ?? [] }
@@ -170,7 +172,7 @@ final class GroupCall: NSObject, ObservableObject {
         guard mesh?.isBlocked(user) == false else { return }
         var signal = signal
         signal.g = String(key.dropFirst())
-        calls.send(signal, to: user, call: UUID().uuidString)
+        calls.send(signal, to: user, call: UUID().uuidString, as: mesh)
     }
 
     func handle(_ signal: CallSignal, _ from: String) {
@@ -249,7 +251,7 @@ final class GroupCall: NSObject, ObservableObject {
     }
 
     private func ring(_ group: String, _ begun: Date) {
-        guard stage == .idle, !calls.isBusy, let mesh = mesh, !mesh.isMuted(group), Pref.on(Pref.calls), UserDefaults.standard.string(forKey: Pref.who) != "nobody" else { return }
+        guard stage == .idle, !calls.isBusy, let mesh = mesh, !mesh.isMuted(group), Pref.on(Pref.calls, mesh.slot), mesh.own.string(forKey: Pref.who) != "nobody" else { return }
         if let old = declined[group], abs(old.timeIntervalSince(begun)) < 5 { return }
         key = group
         uuid = UUID()
@@ -513,7 +515,7 @@ struct GroupCallView: View {
         .foregroundColor(.white).buttonStyle(.plain)
     }
 
-    private func incoming(_ tone: Tone) -> some View {
+    private func incoming(_ tone: PersonTone) -> some View {
         VStack(spacing: 6) {
             Avatar(name: call.title, tone: tone, size: 118).padding(.top, 70).padding(.bottom, 24)
             Text(call.title).font(.system(size: 32, weight: .semibold)).lineLimit(1)
@@ -603,7 +605,7 @@ struct GroupCallBar: View {
     @EnvironmentObject var mesh: MeshManager
     @ObservedObject var call = GroupCall.shared
     let key: String
-    let tone: Tone
+    let tone: PersonTone
 
     var body: some View {
         let seats = call.running[key] ?? []

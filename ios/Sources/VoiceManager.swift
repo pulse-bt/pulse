@@ -43,14 +43,18 @@ final class VoiceAndNotifyManager: NSObject, ObservableObject, AVAudioPlayerDele
         player.play()
     }
 
+    /// The account the notifications belong to
+    var owner: () -> (slot: String, name: String) = { ("", "") }
+
     func sendLocalNotification(title: String, body: String, sound: Bool = true, chat: String? = nil) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = sound ? .default : nil
+        if Slot.all.count > 1 { content.subtitle = "@\(owner().name)" }
         if let chat = chat {
-            content.threadIdentifier = chat
-            content.userInfo = ["chat": chat]
+            content.threadIdentifier = "\(owner().slot)|\(chat)"
+            content.userInfo = ["chat": chat, "slot": owner().slot]
             content.categoryIdentifier = PushManager.category
         }
         let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)

@@ -5,25 +5,25 @@ import Combine
 final class MeshManager: NSObject, ObservableObject {
     @Published var myId: String
     @Published var myName: String {
-        didSet { UserDefaults.standard.set(myName, forKey: "pulse_name") }
+        didSet { own.set(myName, forKey: "pulse_name") }
     }
     @Published var myUsername: String {
-        didSet { UserDefaults.standard.set(myUsername, forKey: "pulse_username") }
+        didSet { own.set(myUsername, forKey: "pulse_username") }
     }
     @Published var extraUsernames: [String] {
-        didSet { UserDefaults.standard.set(extraUsernames, forKey: "pulse_extra_usernames") }
+        didSet { own.set(extraUsernames, forKey: "pulse_extra_usernames") }
     }
     @Published var myBio: String {
-        didSet { UserDefaults.standard.set(myBio, forKey: "pulse_bio") }
+        didSet { own.set(myBio, forKey: "pulse_bio") }
     }
     @Published var myAvatar: String {
-        didSet { UserDefaults.standard.set(myAvatar, forKey: "pulse_avatar") }
+        didSet { own.set(myAvatar, forKey: "pulse_avatar") }
     }
     @Published var myAvatarPhotoData: Data? {
-        didSet { UserDefaults.standard.set(myAvatarPhotoData, forKey: "pulse_avatar_photo") }
+        didSet { own.set(myAvatarPhotoData, forKey: "pulse_avatar_photo") }
     }
     @Published var myColor: String {
-        didSet { UserDefaults.standard.set(myColor, forKey: "pulse_color") }
+        didSet { own.set(myColor, forKey: "pulse_color") }
     }
     @Published var defaultTTL: TTLOption = .off
     @Published var soundEnabled: Bool {
@@ -47,7 +47,7 @@ final class MeshManager: NSObject, ObservableObject {
     var jump: String? // a message found by the search, to be shown when its chat opens
     @Published var ownStickers: [URL] = [] // see StickerMaker.swift
     @Published var linkRequest: LinkRequest?
-    @Published var deviceCount = max(1, UserDefaults.standard.integer(forKey: "pulse_devices")) { didSet { UserDefaults.standard.set(deviceCount, forKey: "pulse_devices") } }
+    @Published var deviceCount = 1 { didSet { own.set(deviceCount, forKey: "pulse_devices") } }
     var heldGroups: Set<String> = []
     @Published var myBadges: [Badge] = []
     @Published var myBadge: Badge?
@@ -64,9 +64,9 @@ final class MeshManager: NSObject, ObservableObject {
     private var pendingSave: DispatchWorkItem?
     private let saveQueue = DispatchQueue(label: "pulse.history")
 
-    let crypto = CryptoHelper()
-    let voiceAndNotify = VoiceAndNotifyManager()
-    let onlineRelay = OnlineRelayManager()
+    let crypto: CryptoHelper
+    let voiceAndNotify: VoiceAndNotifyManager
+    let onlineRelay: OnlineRelayManager
 
     private struct PersistedStore: Codable {
         let rooms: [ChatRoom]
@@ -82,22 +82,45 @@ final class MeshManager: NSObject, ObservableObject {
 
     private var cleanupTimer: Timer?
 
-    override init() {
+    let slot: String
+    /// Names, blocks, privacy and the profile of this account
+    var own: UserDefaults { Slot.defaults(slot) }
+    var token: String { Slot.token(slot) ?? "" }
+    private var closed = false
+
+    /// The account leaves the phone. The chats stay in their file
+    func close() {
+        saveHistory(now: true)
+        saveQueue.sync {}
+        closed = true
+        onlineRelay.disconnect()
+        transferTasks.values.forEach { $0.cancel() }
+        cleanupTimer?.invalidate()
+    }
+
+    init(slot: String = "") {
+        self.slot = slot
+        crypto = CryptoHelper(slot: slot)
+        onlineRelay = OnlineRelayManager(slot: slot)
+        voiceAndNotify = VoiceAndNotifyManager()
+        let own = Slot.defaults(slot)
         let savedId = UserDefaults.standard.string(forKey: "pulse_id") ?? UUID().uuidString.prefix(8).lowercased()
         UserDefaults.standard.set(savedId, forKey: "pulse_id")
         self.myId = String(savedId)
-        self.myName = UserDefaults.standard.string(forKey: "pulse_name") ?? UIDevice.current.name
-        self.myUsername = UserDefaults.standard.string(forKey: "pulse_username") ?? ""
-        self.extraUsernames = UserDefaults.standard.stringArray(forKey: "pulse_extra_usernames") ?? []
-        self.myBio = UserDefaults.standard.string(forKey: "pulse_bio") ?? ""
-        self.myAvatar = UserDefaults.standard.string(forKey: "pulse_avatar") ?? "⚡️"
-        self.myAvatarPhotoData = UserDefaults.standard.data(forKey: "pulse_avatar_photo")
-        self.myColor = UserDefaults.standard.string(forKey: "pulse_color") ?? ""
+        self.myName = own.string(forKey: "pulse_name") ?? UIDevice.current.name
+        self.myUsername = own.string(forKey: "pulse_username") ?? ""
+        self.extraUsernames = own.stringArray(forKey: "pulse_extra_usernames") ?? []
+        self.myBio = own.string(forKey: "pulse_bio") ?? ""
+        self.myAvatar = own.string(forKey: "pulse_avatar") ?? "⚡️"
+        self.myAvatarPhotoData = own.data(forKey: "pulse_avatar_photo")
+        self.myColor = own.string(forKey: "pulse_color") ?? ""
         self.soundEnabled = UserDefaults.standard.object(forKey: "pulse_sound") as? Bool ?? true
         self.hapticsEnabled = UserDefaults.standard.object(forKey: "pulse_haptics") as? Bool ?? true
         self.photoQuality = UserDefaults.standard.object(forKey: "pulse_photo_quality") as? Int ?? 1
 
+        self._deviceCount = Published(initialValue: max(1, own.integer(forKey: "pulse_devices")))
         super.init()
+        voiceAndNotify.owner = { [weak self] in self.map { ($0.slot, $0.myUsername) } ?? ("", "") }
 
         // Screens watch this object, so pass on changes of the two objects inside it
         onlineRelay.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &forwarding)
@@ -157,6 +180,7 @@ final class MeshManager: NSObject, ObservableObject {
 
     /// Writes are batched. `now` skips the wait; `done` reports whether the file is on disk.
     func saveHistory(now: Bool = false, done: ((Bool) -> Void)? = nil) {
+        guard !closed else { return }
         pendingSave?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
@@ -200,7 +224,7 @@ final class MeshManager: NSObject, ObservableObject {
             self.extraUsernames = profile.extra_usernames ?? []
             self.myBadges = profile.allBadges
             self.myBadge = profile.shownBadge
-            if let hides = profile.hide_seen { UserDefaults.standard.set(hides, forKey: Pref.unseen) }
+            if let hides = profile.hide_seen { own.set(hides, forKey: Pref.unseen) }
         }
     }
 
@@ -208,7 +232,7 @@ final class MeshManager: NSObject, ObservableObject {
         let old = myBadge
         myBadge = badge
         Task { @MainActor in
-            if let error = await API.call("PUT", "/api/profile", ["badge": badge.rawValue]).error { myBadge = old; notice = error }
+            if let error = await API.call("PUT", "/api/profile", ["badge": badge.rawValue], token: token).error { myBadge = old; notice = error }
         }
     }
 
@@ -217,7 +241,7 @@ final class MeshManager: NSObject, ObservableObject {
 
     func countDevices() {
         Task { @MainActor in
-            if let list = await API.call("GET", "/api/sessions").json as? [[String: Any]] { deviceCount = list.filter { $0["linked"] as? Bool != false }.count }
+            if let list = await API.call("GET", "/api/sessions", token: token).json as? [[String: Any]] { deviceCount = list.filter { $0["linked"] as? Bool != false }.count }
         }
     }
 
@@ -229,7 +253,7 @@ final class MeshManager: NSObject, ObservableObject {
         saveQueue.sync {}
         try? FileManager.default.removeItem(at: file)
         try? FileManager.default.removeItem(at: stickers)
-        Walls.shared.erase()
+        Walls.of(slot).erase()
     }
 
     func renameAccount(to username: String) {
@@ -326,15 +350,15 @@ final class MeshManager: NSObject, ObservableObject {
 
     /// Videos, circles and files. They can be loaded again while the server keeps them
     func dropFiles(_ chatId: String) {
-        for msg in messagesByChat[chatId] ?? [] where msg.file != nil && msg.ready == true && msg.status != .sending { msg.removeFiles() }
+        for msg in messagesByChat[chatId] ?? [] where msg.file != nil && msg.ready == true && msg.status != .sending { dropFile(msg) }
         objectWillChange.send()
     }
 
     func hideSeen(_ on: Bool) {
-        UserDefaults.standard.set(on, forKey: Pref.unseen)
+        own.set(on, forKey: Pref.unseen)
         Task { @MainActor in
-            if let error = await API.call("PUT", "/api/profile", ["hide_seen": on]).error {
-                UserDefaults.standard.set(!on, forKey: Pref.unseen)
+            if let error = await API.call("PUT", "/api/profile", ["hide_seen": on], token: token).error {
+                own.set(!on, forKey: Pref.unseen)
                 notice = error
             }
         }

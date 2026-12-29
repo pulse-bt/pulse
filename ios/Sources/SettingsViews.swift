@@ -11,9 +11,13 @@ enum Pref {
 
     static func register() {
         // Waiting for calls in the background costs battery, so only the person can switch it on
-        UserDefaults.standard.register(defaults: [calls: true, background: false, lowBattery: true, hideIP: false, who: "chats", calm: false, lock: false, letters: "16", preview: true, tap: "❤️", loads: "always", lockAfter: "0", corners: "20", strangers: "chats", adds: "all"])
+        UserDefaults.standard.register(defaults: usual)
         monitor.start(queue: .global(qos: .utility))
     }
+    static let usual: [String: Any] = [calls: true, background: false, lowBattery: true, hideIP: false, who: "chats", calm: false, lock: false, letters: "16", preview: true, tap: "❤️", loads: "always", lockAfter: "0", corners: "20", strangers: "chats", adds: "all"]
+    /// These belong to an account, the rest to the phone
+    private static let personal: Set<String> = [calls, who, unseen, strangers, adds]
+    static var own: UserDefaults { Slot.defaults(Slot.current) }
     private static let monitor = NWPathMonitor()
     /// When files load by themselves: always, wifi, never
     static var loadsNow: Bool {
@@ -24,7 +28,7 @@ enum Pref {
         }
     }
     static var lockMinutes: Double { Double(UserDefaults.standard.string(forKey: lockAfter) ?? "") ?? 0 }
-    static func on(_ key: String) -> Bool { UserDefaults.standard.bool(forKey: key) }
+    static func on(_ key: String, _ slot: String = Slot.current) -> Bool { (personal.contains(key) ? Slot.defaults(slot) : .standard).bool(forKey: key) }
     static var isCalm: Bool { on(calm) || UIAccessibility.isReduceMotionEnabled }
 }
 
@@ -32,21 +36,21 @@ struct SettingsView: View {
     @EnvironmentObject var mesh: MeshManager
     @EnvironmentObject var auth: AuthManager
     @ObservedObject private var net = Net.shared
-    @AppStorage(Pref.calls) private var calls = true
+    @AppStorage(Pref.calls, store: Pref.own) private var calls = true
     @AppStorage(Pref.background) private var background = false
     @AppStorage(Pref.lowBattery) private var lowBattery = true
     @AppStorage(Pref.hideIP) private var hideIP = false
     @AppStorage(Pref.thrift) private var thrift = false
     @State private var changing: AccountSheet.What?
-    @AppStorage(Pref.who) private var who = "chats"
+    @AppStorage(Pref.who, store: Pref.own) private var who = "chats"
     @AppStorage(Pref.calm) private var calm = false
     @AppStorage(Pref.lock) private var lock = false
     @AppStorage("pulse_theme") private var theme = "system"
     @AppStorage(Pref.letters) private var letters = "16"
     @AppStorage(Pref.preview) private var preview = true
-    @AppStorage(Pref.strangers) private var strangers = "chats"
-    @AppStorage(Pref.adds) private var adds = "all"
-    @AppStorage(Pref.unseen) private var unseen = false
+    @AppStorage(Pref.strangers, store: Pref.own) private var strangers = "chats"
+    @AppStorage(Pref.adds, store: Pref.own) private var adds = "all"
+    @AppStorage(Pref.unseen, store: Pref.own) private var unseen = false
     @AppStorage(Pref.cover) private var cover = false
     @AppStorage(Pref.dense) private var dense = false
     @AppStorage(Pref.corners) private var corners = "20"
@@ -153,8 +157,7 @@ struct SettingsView: View {
         .sheet(isPresented: $walls) { WallSheet(chat: nil, tone: mesh.myTone) }
         .confirmationDialog(auth.isAuthenticated ? "Выйти из аккаунта? Чаты останутся на телефоне и откроются, когда ты войдёшь снова." : "Перейти ко входу?", isPresented: $confirmExit, titleVisibility: .visible) {
             Button(auth.isAuthenticated ? "Выйти" : "Продолжить", role: auth.isAuthenticated ? .destructive : nil) {
-                mesh.signOut()
-                auth.signOut()
+                Accounts.shared.current.signOut()
             }
         }
         .confirmationDialog("Чаты на телефоне заменятся сохранённой копией.", isPresented: $confirmRestore, titleVisibility: .visible) {
@@ -359,6 +362,7 @@ struct DeleteAccountSheet: View {
                     dismiss()
                     mesh.eraseAccount()
                     auth.logout()
+                    Accounts.shared.leave(Accounts.shared.current)
                 }
             }
             .disabled(password.isEmpty)

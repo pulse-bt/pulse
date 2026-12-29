@@ -54,8 +54,8 @@ enum FileBox {
     static func count(_ size: Int) -> Int { max(1, (size + piece - 1) / piece) }
     private static func tag(_ index: Int, _ total: Int) -> Data { Data("\(index)/\(total)".utf8) }
 
-    private static func request(_ method: String, _ path: String) throws -> URLRequest {
-        guard let token = KeychainHelper.load(key: "pulse_jwt"), !token.isEmpty,
+    private static func request(_ method: String, _ path: String, _ token: String) throws -> URLRequest {
+        guard !token.isEmpty,
               let url = URL(string: "\(OnlineRelayManager.httpBase)/api/files/\(path)") else { throw TransferError.offline }
         var req = URLRequest(url: url)
         req.httpMethod = method
@@ -81,7 +81,7 @@ enum FileBox {
         }
     }
 
-    static func upload(_ source: URL, _ info: MediaInfo, progress: @escaping (Double) -> Void) async throws {
+    static func upload(_ source: URL, _ info: MediaInfo, token: String, progress: @escaping (Double) -> Void) async throws {
         guard let raw = Data(base64Encoded: info.key), let handle = try? FileHandle(forReadingFrom: source) else {
             throw TransferError.refused("Файл не найден на телефоне")
         }
@@ -93,7 +93,7 @@ enum FileBox {
                   let sealed = try AES.GCM.seal(part, using: SymmetricKey(data: raw), authenticating: tag(index, total)).combined else {
                 throw TransferError.refused("Не удалось прочитать файл")
             }
-            let req = try request("PUT", "\(info.id)/\(index)")
+            let req = try request("PUT", "\(info.id)/\(index)", token)
             try await network {
                 let (data, response) = try await Net.shared.session.upload(for: req, from: sealed)
                 try check(data, response, reading: false)
@@ -102,7 +102,7 @@ enum FileBox {
         }
     }
 
-    static func download(_ info: MediaInfo, to target: URL, progress: @escaping (Double) -> Void) async throws {
+    static func download(_ info: MediaInfo, to target: URL, token: String, progress: @escaping (Double) -> Void) async throws {
         guard let raw = Data(base64Encoded: info.key) else { throw TransferError.gone }
         let fm = FileManager.default
         let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -112,7 +112,7 @@ enum FileBox {
         let total = count(info.size)
         for index in 0..<total {
             try Task.checkCancellation()
-            let req = try request("GET", "\(info.id)/\(index)")
+            let req = try request("GET", "\(info.id)/\(index)", token)
             let sealed: Data = try await network {
                 let (data, response) = try await Net.shared.session.data(for: req)
                 try check(data, response, reading: true)
@@ -130,8 +130,8 @@ enum FileBox {
     }
 
     /// Best effort: the server removes old files by itself
-    static func delete(_ info: MediaInfo) {
-        guard let req = try? request("DELETE", info.id) else { return }
+    static func delete(_ info: MediaInfo, token: String) {
+        guard let req = try? request("DELETE", info.id, token) else { return }
         Net.shared.session.dataTask(with: req).resume()
     }
 }
@@ -241,7 +241,7 @@ extension MeshManager {
                 UIApplication.shared.endBackgroundTask(background)
             }
             do {
-                try await FileBox.upload(source, info) { part in DispatchQueue.main.async { if self.transfers[msg.id] != nil { self.transfers[msg.id] = part } } }
+                try await FileBox.upload(source, info, token: token) { part in DispatchQueue.main.async { if self.transfers[msg.id] != nil { self.transfers[msg.id] = part } } }
                 change(msg.id, in: msg.chatId) {
                     $0.ready = true
                     if $0.ttlSeconds > 0 { $0.expiresAt = Date().addingTimeInterval(TimeInterval($0.ttlSeconds)) }
@@ -268,13 +268,13 @@ extension MeshManager {
                 transfers[msg.id] = nil
             }
             do {
-                try await FileBox.download(info, to: target) { part in DispatchQueue.main.async { if self.transfers[msg.id] != nil { self.transfers[msg.id] = part } } }
-                guard message(msg.id, in: msg.chatId) != nil else { return msg.removeFiles() }
+                try await FileBox.download(info, to: target, token: token) { part in DispatchQueue.main.async { if self.transfers[msg.id] != nil { self.transfers[msg.id] = part } } }
+                guard message(msg.id, in: msg.chatId) != nil else { return dropFile(msg) }
                 change(msg.id, in: msg.chatId) {
                     $0.ready = true
                     if $0.ttlSeconds > 0, $0.expiresAt == nil { $0.expiresAt = Date().addingTimeInterval(TimeInterval($0.ttlSeconds)) }
                 }
-                if !msg.isFromMe && msg.keep != true { FileBox.delete(info) }
+                if !msg.isFromMe && msg.keep != true { FileBox.delete(info, token: token) }
             } catch TransferError.gone {
                 change(msg.id, in: msg.chatId) { $0.lost = true }
             } catch TransferError.offline {
@@ -309,8 +309,14 @@ extension MeshManager {
     func forget(_ list: [ChatMessage]) {
         for msg in list where msg.file != nil {
             transferTasks[msg.id]?.cancel()
-            msg.removeFiles()
+            dropFile(msg)
         }
+    }
+
+    /// Two accounts of this phone may write to each other and then share a file
+    func dropFile(_ msg: ChatMessage) {
+        if msg.file != nil, Slot.meshes.contains(where: { other in other !== self && other.messagesByChat.values.contains { $0.contains { $0.id == msg.id } } }) { return }
+        msg.removeFiles()
     }
 }
 

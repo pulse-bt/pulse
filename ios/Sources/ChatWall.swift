@@ -17,13 +17,27 @@ struct Wall: Equatable {
 
 /// Kept only on this phone. The person on the other side does not see it.
 final class Walls: ObservableObject {
-    static let shared = Walls()
+    /// Of the account on the screen
+    static var shared: Walls { of(Slot.current) }
+    private static var every: [String: Walls] = [:]
+    static func of(_ slot: String) -> Walls {
+        if let old = every[slot] { return old }
+        let new = Walls(slot)
+        every[slot] = new
+        return new
+    }
     private static let key = "pulse_walls"
-    @Published private var all = UserDefaults.standard.dictionary(forKey: Walls.key) as? [String: String] ?? [:]
+    private let slot: String
+    private var store: UserDefaults { Slot.defaults(slot) }
+    @Published private var all: [String: String]
+    private init(_ slot: String) {
+        self.slot = slot
+        all = Slot.defaults(slot).dictionary(forKey: Walls.key) as? [String: String] ?? [:]
+    }
     private var pictures: [String: UIImage] = [:]
 
     private var folder: URL {
-        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("walls", isDirectory: true)
+        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(slot.isEmpty ? "walls" : "walls_\(slot)", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
@@ -34,7 +48,7 @@ final class Walls: ObservableObject {
 
     func set(_ wall: Wall?, _ chat: String?) {
         all[chat ?? "*"] = wall?.text
-        UserDefaults.standard.set(all, forKey: Self.key)
+        store.set(all, forKey: Self.key)
         // Photos nobody uses any more
         let used = Set(all.values.compactMap { Wall($0)?.photo })
         for file in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] where !used.contains(file.lastPathComponent) {
@@ -65,7 +79,7 @@ final class Walls: ObservableObject {
     func erase() {
         all = [:]
         pictures = [:]
-        UserDefaults.standard.removeObject(forKey: Self.key)
+        store.removeObject(forKey: Self.key)
         try? FileManager.default.removeItem(at: folder)
     }
 

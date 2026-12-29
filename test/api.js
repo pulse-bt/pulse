@@ -283,6 +283,16 @@ const person = async (name) => (await call("GET", "/api/user/" + name)).body;
   assert.equal((await call("GET", "/api/session", null, other)).status, 401);
   assert.equal((await login("mova")).status, 401);
   assert.equal((await login("mova", { password: "secret9" })).status, 200);
+  // One phone with two accounts gets the pushes of both, a phone that changed hands only of the last
+  const apple = "ab".repeat(32), push = (body, token) => call("PUT", "/api/push", { token: apple, topic: "com.x.y", team: "ABCDE12345", ...body }, token);
+  const owners = async () => (await sql("SELECT u.username FROM push_tokens p JOIN users u ON u.id = p.user_id WHERE p.token = $1 ORDER BY 1", apple)).map((r) => r.username);
+  await push({ several: true }, mova); await push({ several: true }, dana); await push({ several: true }, dana);
+  assert.deepEqual(await owners(), ["dana", "mova"]);
+  await call("DELETE", "/api/push", { token: apple }, dana);
+  assert.deepEqual(await owners(), ["mova"]);
+  await push({}, dana);
+  assert.deepEqual(await owners(), ["dana"]);
+  await call("DELETE", "/api/push", { token: apple }, dana);
   // Five wrong tries end a code
   const paul = await join("paul");
   await call("POST", "/api/account/code", {}, paul);

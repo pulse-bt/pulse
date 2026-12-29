@@ -159,7 +159,7 @@ struct ChatView: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { if mesh.isBlocked(user) { blockedBar } else if mesh.rooms.first(where: { $0.id == chatId })?.asks == true { askBar } else { composer } }
             .onAppear {
-                ttl = TTLOption(rawValue: UserDefaults.standard.integer(forKey: "pulse_timer_\(chatId)")) ?? .off
+                ttl = TTLOption(rawValue: mesh.own.integer(forKey: "pulse_timer_\(chatId)")) ?? .off
                 if let id = mesh.jump, mesh.message(id, in: chatId) != nil {
                     mesh.jump = nil
                     // Rows get their real height only once drawn, so once more a little later
@@ -541,7 +541,7 @@ struct ChatView: View {
                         if UIImagePickerController.isSourceTypeAvailable(.camera) {
                             Button { shoot { shooting = true } } label: { Label("Снять", systemImage: "camera") }.disabled(preparing)
                         }
-                        Picker(selection: Binding(get: { ttl }, set: { ttl = $0; UserDefaults.standard.set($0.rawValue, forKey: "pulse_timer_\(chatId)") })) {
+                        Picker(selection: Binding(get: { ttl }, set: { ttl = $0; mesh.own.set($0.rawValue, forKey: "pulse_timer_\(chatId)") })) {
                             ForEach(TTLOption.allCases) { Text($0.label).tag($0) }
                         } label: { Label("Самоуничтожение", systemImage: "timer") }
                             .pickerStyle(.menu)

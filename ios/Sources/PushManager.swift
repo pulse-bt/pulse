@@ -25,9 +25,9 @@ final class PushManager: ObservableObject {
     static let category = "message"
     /// What was chosen in a notification: the chat and, for an answer, its text. Kept until the app is ready
     enum Choice { case open(String), read(String), reply(String, String) }
-    var onChoice: ((Choice) -> Void)? { didSet { if let run = onChoice { waiting.forEach(run); waiting = [] } } }
-    private var waiting: [Choice] = []
-    func chosen(_ choice: Choice) { if let run = onChoice { run(choice) } else { waiting.append(choice) } }
+    var onChoice: ((String, Choice) -> Void)? { didSet { if let run = onChoice { waiting.forEach { run($0.0, $0.1) }; waiting = [] } } }
+    private var waiting: [(String, Choice)] = []
+    func chosen(_ slot: String, _ choice: Choice) { if let run = onChoice { run(slot, choice) } else { waiting.append((slot, choice)) } }
 
     static func addActions() {
         let reply = UNTextInputNotificationAction(identifier: "reply", title: "Ответить", options: [.authenticationRequired], textInputButtonTitle: "Отправить", textInputPlaceholder: "Сообщение")
@@ -44,7 +44,6 @@ final class PushManager: ObservableObject {
     }
 
     private var token: String?
-    private var jwt: String { KeychainHelper.load(key: "pulse_jwt") ?? "" }
 
     /// Team and push environment of the certificate this copy was signed with
     private lazy var signature: (team: String, sandbox: Bool)? = {
@@ -75,7 +74,7 @@ final class PushManager: ObservableObject {
     }
     func failed() { state = .certificate }
 
-    private func request(_ method: String, _ body: [String: Any]) -> URLRequest? {
+    private func request(_ method: String, _ body: [String: Any], _ jwt: String) -> URLRequest? {
         guard !jwt.isEmpty, let url = URL(string: "\(OnlineRelayManager.httpBase)/api/push") else { return nil }
         var req = URLRequest(url: url, timeoutInterval: 15)
         req.httpMethod = method
@@ -86,8 +85,14 @@ final class PushManager: ObservableObject {
     }
 
     private func send() {
+        // Every account of this phone gets its pushes here
+        let all = Slot.all.compactMap(Slot.token)
+        all.forEach { send($0, several: all.count > 1) }
+    }
+
+    private func send(_ jwt: String, several: Bool) {
         guard let token = token, let signature = signature, let topic = Bundle.main.bundleIdentifier,
-              let req = request("PUT", ["token": token, "topic": topic, "team": signature.team, "sandbox": signature.sandbox]) else { return }
+              let req = request("PUT", ["token": token, "topic": topic, "team": signature.team, "sandbox": signature.sandbox, "several": several], jwt) else { return }
         Net.shared.session.dataTask(with: req) { data, response, _ in
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
@@ -98,8 +103,8 @@ final class PushManager: ObservableObject {
     }
 
     /// Call before the session is erased
-    func forget() {
-        guard let token = token, let req = request("DELETE", ["token": token]) else { return }
+    func forget(_ jwt: String) {
+        guard let token = token, let req = request("DELETE", ["token": token], jwt) else { return }
         Net.shared.session.dataTask(with: req).resume()
     }
 
@@ -120,11 +125,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
         guard let chat = response.notification.request.content.userInfo["chat"] as? String else { return done() }
+        let slot = response.notification.request.content.userInfo["slot"] as? String ?? ""
         DispatchQueue.main.async {
             switch response.actionIdentifier {
-            case "reply": if let text = (response as? UNTextInputNotificationResponse)?.userText { PushManager.shared.chosen(.reply(chat, text)) }
-            case "read": PushManager.shared.chosen(.read(chat))
-            case UNNotificationDefaultActionIdentifier: PushManager.shared.chosen(.open(chat))
+            case "reply": if let text = (response as? UNTextInputNotificationResponse)?.userText { PushManager.shared.chosen(slot, .reply(chat, text)) }
+            case "read": PushManager.shared.chosen(slot, .read(chat))
+            case UNNotificationDefaultActionIdentifier: PushManager.shared.chosen(slot, .open(chat))
             default: return done()
             }
             PushManager.shared.onWake?()

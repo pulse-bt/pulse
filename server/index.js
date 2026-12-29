@@ -637,6 +637,8 @@ async function initDB() {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS badge TEXT DEFAULT '';
     ALTER TABLE users ADD COLUMN IF NOT EXISTS hide_seen BOOLEAN NOT NULL DEFAULT FALSE;
     ALTER TABLE push_tokens ADD COLUMN IF NOT EXISTS session TEXT NOT NULL DEFAULT '';
+    ALTER TABLE push_tokens DROP CONSTRAINT IF EXISTS push_tokens_pkey;
+    CREATE UNIQUE INDEX IF NOT EXISTS push_tokens_owner ON push_tokens (token, user_id);
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -970,15 +972,17 @@ const server = http.createServer(async (req, res) => {
     // PUT /api/push registers this iPhone, DELETE forgets it. "supported" = there is a key for the app's team
     if ((req.method === "PUT" || req.method === "DELETE") && url.pathname === "/api/push") {
       if (!session) return sendJson(res, 401, { error: "Unauthorized" });
-      const { token, topic, team, sandbox } = await readJsonBody(req);
+      const { token, topic, team, sandbox, several } = await readJsonBody(req);
       if (typeof token !== "string" || !/^[0-9a-f]{64,200}$/.test(token)) return sendJson(res, 400, { error: "Bad token" });
       if (req.method === "DELETE") {
         await pool.query("DELETE FROM push_tokens WHERE token = $1 AND user_id = $2", [token, session.id]);
         return sendJson(res, 200, { ok: true });
       }
       if (!/^[A-Za-z0-9.-]{3,155}$/.test(String(topic)) || !/^[A-Z0-9]{10}$/.test(String(team))) return sendJson(res, 400, { error: "Bad app" });
+      // A phone with several accounts gets the pushes of each, otherwise only of the last one
+      if (several !== true) await pool.query("DELETE FROM push_tokens WHERE token = $1 AND user_id <> $2", [token, session.id]);
       await pool.query(
-        "INSERT INTO push_tokens (token, user_id, topic, team, sandbox, session) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (token) DO UPDATE SET user_id = $2, topic = $3, team = $4, sandbox = $5, session = $6",
+        "INSERT INTO push_tokens (token, user_id, topic, team, sandbox, session) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (token, user_id) DO UPDATE SET topic = $3, team = $4, sandbox = $5, session = $6",
         [token, session.id, topic, team, sandbox === true, session.sid]
       );
       return sendJson(res, 200, { ok: true, supported: apnsKeys.has(team) });

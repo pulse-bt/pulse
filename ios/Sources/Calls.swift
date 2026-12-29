@@ -45,7 +45,7 @@ final class CallKeeper {
     }
 
     private var wanted: Bool {
-        guard Pref.on(Pref.calls), Pref.on(Pref.background), KeychainHelper.load(key: "pulse_jwt") != nil,
+        guard Pref.on(Pref.calls), Pref.on(Pref.background), Slot.all.contains(where: { Slot.token($0) != nil }),
               UIApplication.shared.applicationState != .active, CallCenter.shared.stage == .idle, !GroupCall.shared.isBusy else { return false }
         let device = UIDevice.current
         let low = device.batteryState == .unplugged && device.batteryLevel >= 0 && device.batteryLevel < 0.2
@@ -109,7 +109,10 @@ final class CallCenter: NSObject, ObservableObject {
     /// CallKit draws the incoming call itself; our own screen is needed only where it is missing
     @Published private(set) var systemShowsIncoming = false
 
-    weak var mesh: MeshManager?
+    /// The account this call belongs to. It may differ from the one on the screen
+    @Published private(set) weak var mesh: MeshManager?
+    /// The account on the screen
+    weak var shown: MeshManager?
     private let device = UUID().uuidString
     private var call = ""
     private var outgoing = false
@@ -156,16 +159,22 @@ final class CallCenter: NSObject, ObservableObject {
 
     func setup(_ mesh: MeshManager) {
         self.mesh = mesh
+        shown = mesh
         RTCAudioSession.sharedInstance().useManualAudio = usesCallKit
-        mesh.onlineRelay.onCall = { [weak self] from, call, payload in self?.received(from, call, payload) }
-        mesh.onlineRelay.onCallState = { [weak self] call, reached in self?.state(call, reached) }
+        listen(mesh)
         if usesCallKit { _ = provider }
+    }
+
+    func listen(_ mesh: MeshManager) {
+        mesh.onlineRelay.onCall = { [weak self, weak mesh] from, call, payload in if let mesh = mesh { self?.received(mesh, from, call, payload) } }
+        mesh.onlineRelay.onCallState = { [weak self, weak mesh] call, reached in if let self = self, mesh === self.mesh { self.state(call, reached) } }
     }
 
     // MARK: Starting and answering
 
     func start(_ user: String) {
-        guard !isBusy, let mesh = mesh else { return }
+        guard !isBusy, let mesh = shown ?? mesh else { return }
+        self.mesh = mesh
         guard !GroupCall.shared.isBusy else { return mesh.notice = "Сначала заверши текущий звонок" }
         guard !mesh.isBlocked(user) else { return mesh.notice = "Контакт заблокирован. Сначала разблокируй" }
         guard mesh.onlineRelay.isConnected else { return mesh.notice = "Нет связи с сервером" }
@@ -231,8 +240,8 @@ final class CallCenter: NSObject, ObservableObject {
 
     // MARK: Signals
 
-    func send(_ signal: CallSignal, to user: String? = nil, call: String? = nil) {
-        guard let mesh = mesh, let json = try? JSONEncoder().encode(signal) else { return }
+    func send(_ signal: CallSignal, to user: String? = nil, call: String? = nil, as own: MeshManager? = nil) {
+        guard let mesh = own ?? mesh, let json = try? JSONEncoder().encode(signal) else { return }
         let user = user ?? self.user, call = call ?? self.call
         mesh.withPeer(user) { ready in
             guard ready, let sealed = mesh.crypto.encryptOnline(json, peerId: user) else { return }
@@ -240,13 +249,13 @@ final class CallCenter: NSObject, ObservableObject {
         }
     }
 
-    private func received(_ from: String, _ call: String, _ payload: String) {
-        guard let mesh = mesh, !mesh.isBlocked(from), let cipher = Data(base64Encoded: String(payload.dropFirst(5))) else { return }
+    private func received(_ mesh: MeshManager, _ from: String, _ call: String, _ payload: String) {
+        guard !mesh.isBlocked(from), let cipher = Data(base64Encoded: String(payload.dropFirst(5))) else { return }
         func open() -> CallSignal? { mesh.crypto.decryptOnline(cipher, peerId: from).flatMap { try? JSONDecoder().decode(CallSignal.self, from: $0) } }
         mesh.withPeer(from) { [weak self] _ in
             if mesh.isBlocked(from) { return }
-            if let signal = open() { self?.handle(signal, from, call); return }
-            mesh.withPeer(from, refresh: true) { _ in if !mesh.isBlocked(from), let signal = open() { self?.handle(signal, from, call) } }
+            if let signal = open() { self?.handle(mesh, signal, from, call); return }
+            mesh.withPeer(from, refresh: true) { _ in if !mesh.isBlocked(from), let signal = open() { self?.handle(mesh, signal, from, call) } }
         }
     }
 
@@ -256,8 +265,22 @@ final class CallCenter: NSObject, ObservableObject {
         if reached { self.reached = true } else { finish("Сейчас не в сети") }
     }
 
+    /// A signal for one account must never touch, or be answered by, a call of another
+    private func handle(_ own: MeshManager, _ signal: CallSignal, _ from: String, _ call: String) {
+        if signal.g != nil { // calls of a group ring only for the account on the screen
+            if own === shown { GroupCall.shared.handle(signal, from) }
+            return
+        }
+        if own === mesh { return handle(signal, from, call) }
+        if isBusy {
+            if signal.t == "offer" { send(CallSignal(t: "end", dev: device, why: "busy"), to: from, call: call, as: own) }
+            return
+        }
+        mesh = own
+        handle(signal, from, call)
+    }
+
     private func handle(_ signal: CallSignal, _ from: String, _ call: String) {
-        if signal.g != nil { return GroupCall.shared.handle(signal, from) }
         if signal.t == "offer" { return incoming(signal, from, call) }
         guard call == self.call, from == user, isBusy else { return }
         switch signal.t {
@@ -295,9 +318,9 @@ final class CallCenter: NSObject, ObservableObject {
         guard let mesh = mesh, !finished.contains(call), call != self.call, signal.sdp != nil else { return }
         if let at = signal.at, abs(Date().timeIntervalSince1970 - at) > 90 { return } // an old recorded offer
         func refuse(_ why: String) { send(CallSignal(t: "end", dev: device, why: why), to: from, call: call) }
-        let who = UserDefaults.standard.string(forKey: Pref.who) ?? "chats"
+        let who = mesh.own.string(forKey: Pref.who) ?? "chats"
         let known = (mesh.messagesByChat[MeshManager.onlinePrefix + from] ?? []).contains { $0.isFromMe }
-        guard Pref.on(Pref.calls), who == "all" || who == "chats" && known else { return refuse("off") }
+        guard Pref.on(Pref.calls, mesh.slot), who == "all" || who == "chats" && known else { return refuse("off") }
         if GroupCall.shared.isBusy { return refuse("busy") }
         if isBusy {
             // Both pressed "call" at once: the smaller id wins on both phones
@@ -408,7 +431,7 @@ final class CallCenter: NSObject, ObservableObject {
 
     /// Nothing when the address has to stay hidden and our relay does not answer
     @MainActor static func configuration() async -> RTCConfiguration? {
-        let answer = await API.call("GET", "/api/turn")
+        let answer = await API.call("GET", "/api/turn", token: (shared.isBusy ? shared.mesh : shared.shown)?.token)
         let servers = (answer.dict["servers"] as? [[String: Any]] ?? []).compactMap { item -> RTCIceServer? in
             guard let urls = item["urls"] as? [String] else { return nil }
             return RTCIceServer(urlStrings: urls, username: item["username"] as? String, credential: item["credential"] as? String)

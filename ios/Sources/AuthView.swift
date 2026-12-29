@@ -71,6 +71,7 @@ struct AuthView: View {
                         } else {
                             Button(registering ? "Уже есть аккаунт" : "Создать аккаунт") { registering.toggle(); auth.statusMessage = "" }
                             Spacer()
+                            if let other = Accounts.shared.list.first(where: { $0.auth.isAuthenticated }) { Button("Отмена") { Accounts.shared.select(other) }.padding(.trailing, registering ? 0 : 16) }
                             if !registering { Button("Забыли пароль?") { resetting = true; password = ""; done = ""; auth.statusMessage = "" } }
                         }
                     }
@@ -98,24 +99,13 @@ struct AuthView: View {
                 done = "Пароль изменён, войди с новым"
             }
         } else if codeStep {
-            auth.register(email: cleanEmail, password: password, code: code, username: cleanUser, displayName: name.isEmpty ? cleanUser : name, crypto: mesh.crypto, onSuccess: signedIn)
+            guard let home = Accounts.shared.homeFor(cleanEmail) else { return }
+            home.auth.register(email: cleanEmail, password: password, code: code, username: cleanUser, displayName: name.isEmpty ? cleanUser : name, crypto: home.mesh.crypto, onSuccess: home.entered)
         } else if registering {
             auth.sendVerificationCode(email: cleanEmail) { codeStep = true }
         } else {
-            auth.login(email: cleanEmail, password: password, crypto: mesh.crypto, onSuccess: signedIn)
-        }
-    }
-
-    private func signedIn(_ me: SignedIn) {
-        let user = me.username
-        mesh.switchAccount(username: user)
-        mesh.myName = me.name.isEmpty ? user : me.name
-        mesh.myBio = me.bio
-        mesh.myAvatar = me.avatar
-        mesh.onlineRelay.fetchUserProfile(username: user) { profile in
-            guard let profile = profile, mesh.myUsername == user else { return }
-            mesh.myColor = profile.color ?? ""
-            mesh.myAvatarPhotoData = profile.avatarImageData
+            guard let home = Accounts.shared.homeFor(cleanEmail) else { return }
+            home.auth.login(email: cleanEmail, password: password, crypto: home.mesh.crypto, onSuccess: home.entered)
         }
     }
 }
