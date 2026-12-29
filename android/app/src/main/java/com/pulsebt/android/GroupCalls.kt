@@ -119,6 +119,7 @@ object GroupCalls {
         val room = store.room(group) ?: return
         if (on || room.left) return
         if (Calls.busy || stage == Stage.INCOMING && key != group) return say("Сначала заверши текущий звонок")
+        if (running[group].isNullOrEmpty() && !store.may(group, Rights.CALL)) return say("Начинать звонок могут только админы")
         if (!store.relay.isConnected) return say("Нет связи с сервером")
         if (running[group].orEmpty().size >= LIMIT) return say("В звонке уже $LIMIT человек")
         (app as PulseApplication).voice.stopPlaying()
@@ -210,7 +211,7 @@ object GroupCalls {
                 if (abs(now() / 1000.0 - at) > 90) return // an old recorded signal
                 val begun = (signal.optDouble("since", at).coerceIn(at - 86_400, at) * 1000).toLong()
                 val fresh = sit(dev, from, group, signal, begun)
-                val ring = signal.optBoolean("ring")
+                val ring = signal.optBoolean("ring") && store.may(group, Rights.CALL, from)
                 if (ring) note(group, "${store.name(from)} начинает звонок", begun)
                 if (on && key == group) {
                     since = minOf(since, begun)

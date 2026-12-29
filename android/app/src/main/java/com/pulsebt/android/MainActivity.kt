@@ -79,6 +79,7 @@ class MainActivity : ComponentActivity() {
     /** The account and the chat: a chat of one account never opens in another */
     private val openChat = mutableStateOf<Pair<String, String>?>(null)
     private val answerCall = mutableStateOf(false)
+    companion object { /** An invitation to a group that was opened */ val join = mutableStateOf<String?>(null) }
     private val shared = mutableStateOf<Pair<String, List<android.net.Uri>>?>(null)
     private val version by lazy { packageManager.getPackageInfo(packageName, 0).versionName ?: "" }
 
@@ -201,6 +202,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        join.value?.let { link -> if (!AppLock.locked) JoinSheet(store, link, { join.value = null }) { open(it) } }
         shared.value?.let { (text, uris) ->
             if (!AppLock.locked) ShareSheet(store, { shared.value = null }) { user ->
                 shared.value = null
@@ -247,6 +249,7 @@ class MainActivity : ComponentActivity() {
     /** Text and files from the "Share" menu of another app */
     @Suppress("DEPRECATION")
     private fun takeShared(intent: Intent) {
+        if (intent.action == Intent.ACTION_VIEW) intent.dataString?.takeIf { it.startsWith("pulse://join") && it.length < 4000 }?.let { join.value = it }
         val uris = when (intent.action) {
             Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM))
             Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<android.net.Uri>(Intent.EXTRA_STREAM).orEmpty()
