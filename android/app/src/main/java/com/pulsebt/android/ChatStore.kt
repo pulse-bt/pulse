@@ -163,7 +163,7 @@ class ChatStore(
         }
     val foreground get() = Accounts.foreground
     private var closed = false
-    fun has(message: String) = message in handled
+    fun has(message: String) = message in handled && messages.values.any { list -> list.any { it.id == message } }
 
     /** This account leaves the phone. The chats stay in their file. */
     fun close() {

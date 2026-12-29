@@ -868,6 +868,9 @@ private fun Waves(on: Boolean) {
     }
 }
 
+/** The camera of the other side may close in the very moment its picture appears here */
+private fun VideoTrack.show(to: org.webrtc.VideoSink) { try { addSink(to) } catch (_: IllegalStateException) {} }
+
 /** A picture over another picture: only a texture keeps its round corners there */
 @SuppressLint("ViewConstructor")
 private class SmallVideo(context: Context, private val track: VideoTrack) : TextureView(context), TextureView.SurfaceTextureListener {
@@ -876,7 +879,7 @@ private class SmallVideo(context: Context, private val track: VideoTrack) : Text
     init {
         drawer.init(Calls.egl.eglBaseContext, EglBase.CONFIG_PLAIN, GlRectDrawer())
         surfaceTextureListener = this
-        track.addSink(drawer)
+        track.show(drawer)
     }
 
     fun stop() {
@@ -908,7 +911,7 @@ private fun Surface(track: VideoTrack, modifier: Modifier, small: Boolean = fals
             init(Calls.egl.eglBaseContext, null)
             setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
             setMirror(false)
-            track.addSink(this)
+            track.show(this)
         }
     }, modifier, onRelease = {
         try { track.removeSink(it) } catch (_: Exception) {} // the call may be over already
