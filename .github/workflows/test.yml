@@ -36,7 +36,9 @@ jobs:
       - name: Server and films
         timeout-minutes: 5
         run: |
-          bash test/run.sh && node test/limits.js && node test/api.js
+          bash test/run.sh
+          node test/limits.js
+          node test/api.js
           bash test/films.sh android/app/src/androidTest/assets
           cd android/app/src/main
           sed -i 's#https://pulsebt-chat.duckdns.org#http://10.0.2.2:8080#; s#wss://pulsebt-chat.duckdns.org#ws://10.0.2.2:8080#' java/com/pulsebt/android/*.kt
@@ -88,7 +90,9 @@ jobs:
           if [ '${{ inputs.mac }}' = macos-15 ]; then sudo xcode-select -s /Applications/Xcode_26.3.app; fi; xcodebuild -version
           brew install -q xcodegen ffmpeg
           echo '127.0.0.1 pulse.test' | sudo tee -a /etc/hosts # iOS may keep plain loopback away from a proxy
-          bash test/run.sh && node test/limits.js && node test/api.js
+          bash test/run.sh
+          node test/limits.js
+          node test/api.js
           bash test/films.sh /tmp/pulse-films; mkdir -p /tmp/pulse-shots
           cd ios
           sed -i '' 's#https://pulsebt-chat.duckdns.org#http://pulse.test:8080#; s#wss://pulsebt-chat.duckdns.org#ws://pulse.test:8080#' Sources/*.swift
