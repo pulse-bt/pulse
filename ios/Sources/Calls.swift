@@ -110,7 +110,7 @@ final class CallCenter: NSObject, ObservableObject {
     @Published private(set) var systemShowsIncoming = false
 
     /// The account this call belongs to. It may differ from the one on the screen
-    @Published private(set) weak var mesh: MeshManager?
+    private(set) weak var mesh: MeshManager? { willSet { if newValue !== mesh { objectWillChange.send() } } }
     /// The account on the screen
     weak var shown: MeshManager?
     private let device = UUID().uuidString

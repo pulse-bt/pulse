@@ -12,8 +12,9 @@ struct PulseApp: App {
         _accounts = StateObject(wrappedValue: Accounts.shared)
     }
 
-    var body: some View {
-        AppView(accounts: accounts, account: accounts.current, mesh: accounts.current.mesh, auth: accounts.current.auth, updater: updater, lock: lock)
+    var body: some Scene {
+        WindowGroup {
+            AppView(accounts: accounts, account: accounts.current, mesh: accounts.current.mesh, auth: accounts.current.auth, updater: updater, lock: lock)
         }
     }
 }
@@ -32,8 +33,7 @@ struct AppView: View {
     @AppStorage("pulse_theme") private var theme = "system"
     @AppStorage(Pref.cover) private var cover = false
 
-    var body: some Scene {
-        WindowGroup {
+    var body: some View {
         Group {
             if auth.isBanned {
                 BannedView()
