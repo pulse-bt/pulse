@@ -11,7 +11,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** Small secrets, encrypted with a key that never leaves the Android Keystore. */
-class SecureStore(context: Context) {
+class SecureStore(context: Context, private val slot: String = "") {
     private val prefs = context.getSharedPreferences("pulse_secure", Context.MODE_PRIVATE)
     private val alias = "pulse_master"
 
@@ -28,20 +28,23 @@ class SecureStore(context: Context) {
         return generator.generateKey()
     }
 
+    /** Proxies belong to the phone, and the keys with a colon carry the address of their account already */
+    private fun full(name: String) = if (slot.isEmpty() || name == "proxy" || ':' in name) name else "$slot/$name"
+
     @Synchronized
     fun put(name: String, value: ByteArray) {
         try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, masterKey())
             val sealed = cipher.iv + cipher.doFinal(value)
-            prefs.edit().putString(name, Base64.encodeToString(sealed, Base64.NO_WRAP)).commit()
+            prefs.edit().putString(full(name), Base64.encodeToString(sealed, Base64.NO_WRAP)).commit()
         } catch (_: Exception) {
         }
     }
 
     @Synchronized
     fun get(name: String): ByteArray? {
-        val sealed = prefs.getString(name, null) ?: return null
+        val sealed = prefs.getString(full(name), null) ?: return null
         return try {
             val raw = Base64.decode(sealed, Base64.NO_WRAP)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -53,6 +56,6 @@ class SecureStore(context: Context) {
     }
 
     fun remove(name: String) {
-        prefs.edit().remove(name).apply()
+        prefs.edit().remove(full(name)).apply()
     }
 }

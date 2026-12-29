@@ -92,6 +92,7 @@ private class OutboxItem(val id: String, val to: String, val envelope: JSONObjec
  */
 class ChatStore(
     private val app: Context,
+    val slot: String,
     val crypto: CryptoHelper,
     val auth: AuthManager,
     val my: MyProfile
@@ -119,7 +120,7 @@ class ChatStore(
     private val io = Executors.newSingleThreadExecutor()
     private val net = Executors.newFixedThreadPool(3)
     private val scope = MainScope()
-    private val prefs = app.getSharedPreferences("pulse_prefs", Context.MODE_PRIVATE)
+    private val prefs = app.getSharedPreferences("pulse_prefs" + Accounts.suffix(slot), Context.MODE_PRIVATE)
     private val media = File(app.filesDir, "media").apply { mkdirs() }
     private val notifications = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
@@ -160,7 +161,17 @@ class ChatStore(
             field = value
             if (value == null) main.post(::joinRenamed)
         }
-    var foreground = false
+    val foreground get() = Accounts.foreground
+    private var closed = false
+    fun has(message: String) = message in handled
+
+    /** This account leaves the phone. The chats stay in their file. */
+    fun close() {
+        relay.disconnect()
+        save(now = true)
+        closed = true
+        reset()
+    }
 
     private val outbox = mutableListOf<OutboxItem>()
     private val busy = mutableSetOf<String>()
@@ -198,15 +209,17 @@ class ChatStore(
             signOut()
             auth.logout(if (banned) "" else "Сессия закончилась, войди снова")
             auth.isBanned.value = banned
+            Accounts.list.firstOrNull { it.store === this }?.let { if (Accounts.current !== it) { say("Сессия одного из аккаунтов закончилась"); Accounts.leave(it) } }
         }
         relay.onLinkRequest = { linkRequest = it }
         relay.onLinked = { auth.refreshSession { if (!auth.waitsForLink.value) relay.connect() } }
-        Net.onChange = { if (auth.isAuthenticated.value) relay.connect() }
+        Calls.listen(this)
         load()
         if (auth.isAuthenticated.value) relay.connect()
 
         main.post(object : Runnable {
             override fun run() {
+                if (closed) return
                 val now = System.currentTimeMillis()
                 typing.filterValues { it < now }.keys.forEach { typing.remove(it) }
                 messages.toMap().forEach { (user, list) ->
@@ -236,7 +249,7 @@ class ChatStore(
         saveLook("", null)
         saveExtraNames(emptyList())
         reset()
-        notifications.cancelAll()
+        notifications.activeNotifications.filter { it.id == 1 && it.tag?.startsWith("$slot|") == true }.forEach { notifications.cancel(it.tag, 1) }
     }
 
     /** After the account is deleted nothing of it stays on this phone */
@@ -245,11 +258,11 @@ class ChatStore(
         val stickers = stickerFolder()
         messages.values.flatten().forEach(::forget)
         signOut()
-        Walls.erase(app)
+        Walls.erase(app, slot)
         io.execute { history.delete(); stickers.deleteRecursively() }
     }
 
-    fun countDevices() = Api.call("GET", "/api/sessions") { answer ->
+    fun countDevices() = auth.api("GET", "/api/sessions") { answer ->
         answer.list?.let { list -> deviceCount = list.count { it.optBoolean("linked", true) } }
     }
 
@@ -304,17 +317,17 @@ class ChatStore(
         relay.fetchUser(me) { profile, _ -> if (profile != null && me == username) {
             saveExtraNames(profile.extraNames)
             badge = profile.badge
-            profile.hidesSeen?.let { Pref.set(Pref.UNSEEN, it) }
+            profile.hidesSeen?.let { Pref.set(Pref.UNSEEN, it, slot) }
             badges = profile.badges
         } }
     }
 
     fun hideSeen(on: Boolean) {
-        Pref.set(Pref.UNSEEN, on)
-        Api.call("PUT", "/api/profile", JSONObject().put("hide_seen", on)) { answer -> if (!answer.ok) { Pref.set(Pref.UNSEEN, !on); say(answer.error!!) } }
+        Pref.set(Pref.UNSEEN, on, slot)
+        auth.api("PUT", "/api/profile", JSONObject().put("hide_seen", on)) { answer -> if (!answer.ok) { Pref.set(Pref.UNSEEN, !on, slot); say(answer.error!!) } }
     }
 
-    fun chooseBadge(next: Badge) = Api.call("PUT", "/api/profile", JSONObject().put("badge", next.key)) { answer ->
+    fun chooseBadge(next: Badge) = auth.api("PUT", "/api/profile", JSONObject().put("badge", next.key)) { answer ->
         if (answer.ok) badge = next else say(answer.error!!)
     }
 
@@ -411,6 +424,7 @@ class ChatStore(
     /** Writes are batched unless [now]. [done] reports, on the main thread, whether the file is on disk. */
     fun save(now: Boolean = false, done: ((Boolean) -> Unit)? = null) {
         main.removeCallbacks(saver)
+        if (closed) return
         if (!now) {
             main.postDelayed(saver, 400)
             return
@@ -593,7 +607,7 @@ class ChatStore(
                 if (item.envelope.str("to") == old) item.envelope.put("to", new)
                 OutboxItem(item.id, if (item.to == old) new else item.to, item.envelope, if (item.chat == old) new else item.chat)
             }
-            Walls.move(app, old, new)
+            Walls.move(app, old, new, slot)
             if (isMuted(old)) {
                 val until = prefs.getLong("mute_until_$old", 0)
                 setMuted(old, false)
@@ -606,7 +620,7 @@ class ChatStore(
             rooms.filter { isGroup(it.user) }.forEach { memberRenamed(old, new, it.user) }
             people.remove(old) // somebody else may take the name one day
             loadedAt.remove(old)
-            notifications.cancel(old, 1)
+            notifications.cancel("$slot|$old", 1)
             note(new, "@$old теперь @$new")
             save(now = true)
             pump(new)
@@ -834,7 +848,7 @@ class ChatStore(
     private fun forget(msg: OnlineMessage) {
         alive.remove(msg.id)?.set(false)
         transfers.remove(msg.id)
-        if (msg.kind in listOf("photo", "voice", "video", "circle", "file", "sticker")) io.execute { mediaFile(msg.id).delete() }
+        if (msg.kind in listOf("photo", "voice", "video", "circle", "file", "sticker")) if (!Accounts.othersHave(msg.id, this)) io.execute { mediaFile(msg.id).delete() }
     }
 
     private fun outgoing(kind: String, text: String, ttl: Int, replyTo: OnlineMessage?) = OnlineMessage(
@@ -1085,7 +1099,7 @@ class ChatStore(
             if (old.left && inside) note(key, "Ты снова в группе") else if (!old.left && !inside) note(key, "Тебя убрали из группы") else noteChange(old, new)
         } else {
             if (!inside || !own && from !in admins) return
-            if (!own && Pref.adds == "chats" && messages[from].orEmpty().none { it.mine }) return setGone(key, true)
+            if (!own && Pref.text(Pref.ADDS, slot) == "chats" && messages[from].orEmpty().none { it.mine }) return setGone(key, true)
             setGone(key, false)
             rooms.add(OnlineRoom(key, System.currentTimeMillis(), title = title, members = members, admins = admins))
             note(key, if (own) "Группа создана" else "${name(from)} добавляет тебя в группу")
@@ -1265,7 +1279,7 @@ class ChatStore(
                 val known = kind == "call" || options.size >= 2 || kind == "text" || kind == "photo" || kind == "voice" || info != null || sticker in Sticker.all.indices || kind == "sticker" && env.optBoolean("own")
                 if (!group && room(key) == null) {
                     open(key)
-                    if (!own && Pref.strangers == "ask") editRoom(key) { it.copy(asks = true) }
+                    if (!own && Pref.text(Pref.STRANGERS, slot) == "ask") editRoom(key) { it.copy(asks = true) }
                     main.post(::findRenamed)
                 }
                 val msg = OnlineMessage(
@@ -1329,7 +1343,7 @@ class ChatStore(
     }
 
     private fun notify(user: String, title: String, text: String, hush: Boolean = false) {
-        val intent = Intent(app, MainActivity::class.java).putExtra("chat", user).setAction("chat:$user")
+        val intent = Intent(app, MainActivity::class.java).putExtra("chat", user).putExtra("slot", slot).setAction("chat:$slot:$user")
         val tap = PendingIntent.getActivity(app, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val shown = if (Pref.on(Pref.PREVIEW)) Marks.plain(text) else "Новое сообщение"
         // The last unread ones together, not only the newest
@@ -1337,7 +1351,7 @@ class ChatStore(
         val style = NotificationCompat.InboxStyle()
         if (Pref.on(Pref.PREVIEW) && lines.size > 1) lines.forEach { style.addLine(if (isGroup(user)) "${name(it.sender)}: ${Marks.plain(it.text)}" else Marks.plain(it.text)) } else style.addLine(shown)
         fun act(what: String, flag: Int) = PendingIntent.getBroadcast(
-            app, 0, Intent(app, NoteReceiver::class.java).setAction("$what:$user").putExtra("chat", user), PendingIntent.FLAG_UPDATE_CURRENT or (if (flag == 0) PendingIntent.FLAG_IMMUTABLE else flag)
+            app, 0, Intent(app, NoteReceiver::class.java).setAction("$what:$slot:$user").putExtra("chat", user).putExtra("slot", slot), PendingIntent.FLAG_UPDATE_CURRENT or (if (flag == 0) PendingIntent.FLAG_IMMUTABLE else flag)
         )
         // The typed text comes back inside the intent, so this one has to be mutable. It names our own receiver
         val replyAction = NotificationCompat.Action.Builder(0, "Ответить", act("reply", if (android.os.Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_UPDATE_CURRENT))
@@ -1346,6 +1360,7 @@ class ChatStore(
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setColor(tone(user).argb)
             .setContentTitle(title)
+            .setSubText(if (Accounts.list.size > 1) "@$username" else null)
             .setContentText(shown)
             .setContentIntent(tap)
             .setAutoCancel(true)
@@ -1354,7 +1369,7 @@ class ChatStore(
             .addAction(0, "Прочитано", act("read", 0))
             .build()
         try {
-            notifications.notify(user, 1, note)
+            notifications.notify("$slot|$user", 1, note)
         } catch (_: SecurityException) {
         }
     }
@@ -1362,7 +1377,7 @@ class ChatStore(
     // Chat actions
 
     fun markRead(user: String) {
-        notifications.cancel(user, 1)
+        notifications.cancel("$slot|$user", 1)
         val count = rooms.firstOrNull { it.user == user }?.unread ?: 0
         if (count == 0) return
         editRoom(user) { it.copy(unread = 0) }
@@ -1468,7 +1483,7 @@ class ChatStore(
         clear(user)
         rooms.removeAll { it.user == user }
         ensureSaved()
-        notifications.cancel(user, 1)
+        notifications.cancel("$slot|$user", 1)
         save()
     }
 
@@ -1528,7 +1543,7 @@ val OnlineMessage.largeEmoji: Boolean get() {
 /** "Reply" and "Read" on a notification */
 class NoteReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val store = (context.applicationContext as PulseApplication).store
+        val store = Accounts.of(intent.getStringExtra("slot"))?.store ?: return
         val user = intent.getStringExtra("chat") ?: return
         if (store.room(user) == null) return
         androidx.core.app.RemoteInput.getResultsFromIntent(intent)?.getCharSequence("text")?.toString()?.let { store.sendText(user, it, store.timer(user).seconds, null) }

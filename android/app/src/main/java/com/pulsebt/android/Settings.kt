@@ -52,7 +52,10 @@ import kotlin.concurrent.thread
 /** What the person chose in the settings. Compose sees every change. */
 object Pref {
     private lateinit var app: Context
-    private val prefs get() = app.getSharedPreferences("pulse_prefs", Context.MODE_PRIVATE)
+    private val prefs get() = file("")
+    /** These belong to an account, the rest to the phone */
+    private val personal = setOf(CALLS, UNSEEN, WHO, STRANGERS, ADDS)
+    private fun file(key: String, slot: String = Accounts.slot) = app.getSharedPreferences("pulse_prefs" + if (key in personal) Accounts.suffix(slot) else "", Context.MODE_PRIVATE)
     private var turn by mutableIntStateOf(0)
 
     const val CALLS = "calls_on"
@@ -66,22 +69,28 @@ object Pref {
     const val SECRET = "no_shots"
     const val DENSE = "dense"
     const val THRIFT = "calls_thrift"
+    const val WHO = "calls_who"
+    const val STRANGERS = "strangers"
+    const val ADDS = "adds"
 
     fun start(context: Context) { app = context }
 
-    fun on(key: String): Boolean {
+    fun text(key: String, slot: String = Accounts.slot): String { turn; return file(key, slot).getString(key, if (key == ADDS) "all" else "chats")!! }
+    private fun write(key: String, value: String) { file(key).edit().putString(key, value).apply(); turn++ }
+
+    fun on(key: String, slot: String = Accounts.slot): Boolean {
         turn
-        return prefs.getBoolean(key, key == CALLS || key == LOW || key == PREVIEW)
+        return file(key, slot).getBoolean(key, key == CALLS || key == LOW || key == PREVIEW)
     }
 
-    fun set(key: String, on: Boolean) {
-        prefs.edit().putBoolean(key, on).apply()
+    fun set(key: String, on: Boolean, slot: String = Accounts.slot) {
+        file(key, slot).edit().putBoolean(key, on).apply()
         turn++
     }
 
     var who: String
-        get() { turn; return prefs.getString("calls_who", "chats")!! }
-        set(value) { prefs.edit().putString("calls_who", value).apply(); turn++ }
+        get() = text(WHO)
+        set(value) = write(WHO, value)
 
     /** Letters of the messages, in sp */
     var letters: String
@@ -90,13 +99,13 @@ object Pref {
 
     /** What happens to a first message of a stranger: chats, ask */
     var strangers: String
-        get() { turn; return prefs.getString("strangers", "chats")!! }
-        set(value) { prefs.edit().putString("strangers", value).apply(); turn++ }
+        get() = text(STRANGERS)
+        set(value) = write(STRANGERS, value)
 
     /** Who can add me to a group: all, chats */
     var adds: String
-        get() { turn; return prefs.getString("adds", "all")!! }
-        set(value) { prefs.edit().putString("adds", value).apply(); turn++ }
+        get() = text(ADDS)
+        set(value) = write(ADDS, value)
 
     /** Corners of the messages, in dp */
     var corners: String
@@ -323,7 +332,7 @@ private fun Main(store: ChatStore, theme: String, version: String, onTheme: (Str
             BigButton("Не сейчас", soft = true) { warning = false }
         }
     }
-    if (leaving) Ask("Выйти из аккаунта?", "Чаты останутся на телефоне и откроются, когда ты войдёшь снова.", "Выйти", { leaving = false }) { store.signOut(); auth.signOut() }
+    if (leaving) Ask("Выйти из аккаунта?", "Чаты останутся на телефоне и откроются, когда ты войдёшь снова.", "Выйти", { leaving = false }) { store.signOut(); auth.signOut(); Accounts.leave(Accounts.current) }
     if (restoring) Ask("Восстановить чаты?", "Чаты на телефоне заменятся сохранённой копией.", "Восстановить", { restoring = false }) {
         copyNote = "Загружаем…"
         auth.loadBackup { data, text -> copyNote = if (data != null && !store.restore(data)) "Эта копия сделана на iPhone, здесь её открыть нельзя" else text }
@@ -361,7 +370,7 @@ private fun DeleteAccount(store: ChatStore, onClose: () -> Unit) {
                 store.auth.deleteAccount(password) { problem ->
                     busy = false
                     error = problem
-                    if (problem == null) { onClose(); store.erase(); store.auth.logout() }
+                    if (problem == null) { onClose(); store.erase(); store.auth.logout(); Accounts.leave(Accounts.current) }
                 }
             }
             BigButton("Отмена", soft = true, onClick = onClose)
@@ -721,7 +730,7 @@ fun LinkScreen(store: ChatStore) {
             SoftField(password, { password = it }, "Пароль ещё раз", keyboard = secret, visual = PasswordVisualTransformation())
             BigButton("Войти без другого устройства", password.isNotEmpty() && !auth.isLoading.value, danger = true) { auth.startFresh(password) { store.relay.connect() } }
         } else TextButton({ replacing = true }) { Text("Другого устройства нет") }
-        TextButton({ store.signOut(); auth.signOut() }) { Text("Выйти", color = soft.danger) }
+        TextButton({ store.signOut(); auth.signOut(); Accounts.leave(Accounts.current) }) { Text("Выйти", color = soft.danger) }
     }
 }
 
@@ -734,7 +743,7 @@ fun LetInSheet(store: ChatStore, request: LinkRequest) {
     val close = { store.linkRequest = null }
     fun run(method: String, action: String, body: JSONObject?) {
         busy = true
-        Api.call(method, "/api/sessions/${request.id}$action", body) { answer ->
+        store.auth.api(method, "/api/sessions/${request.id}$action", body) { answer ->
             busy = false
             error = answer.error
             if (answer.ok) { store.countDevices(); close() }
@@ -743,7 +752,7 @@ fun LetInSheet(store: ChatStore, request: LinkRequest) {
     ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = soft.paper) {
         Column(Modifier.padding(horizontal = 22.dp).padding(bottom = 32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Новый вход в аккаунт", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-            Text(request.name, color = soft.quiet)
+            Text(if (Accounts.list.size > 1) "${request.name}, @${store.username}" else request.name, color = soft.quiet)
             Signs(store.crypto.linkCode(request.key))
             Text("Впускай, только если это ты и на том экране такие же знаки. Если это не ты, отклони и смени пароль.", color = soft.quiet, fontSize = 13.sp, textAlign = TextAlign.Center)
             error?.let { Text(it, color = soft.danger, fontSize = 13.sp) }

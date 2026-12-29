@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,21 +57,17 @@ import dev.chrisbanes.haze.haze
 
 /** One set of managers for the whole app, so rotating the phone does not open second connections. */
 class PulseApplication : Application() {
-    lateinit var store: ChatStore
-        private set
+    /** Of the account on the screen */
+    val store: ChatStore get() = Accounts.current.store
     lateinit var voice: Voice
         private set
 
     override fun onCreate() {
         super.onCreate()
-        val secure = SecureStore(this)
-        val crypto = CryptoHelper(secure)
         Pref.start(this)
-        Net.start(secure)
-        val auth = AuthManager(this, secure, crypto)
-        Api.token = { auth.token }
-        store = ChatStore(this, crypto, auth, MyProfile(this))
-        Calls.setup(this, store)
+        Net.start(SecureStore(this))
+        Calls.setup(this)
+        Accounts.start(this)
         AppLock.locked = Pref.on(Pref.LOCK)
         voice = Voice(this)
     }
@@ -79,7 +76,8 @@ class PulseApplication : Application() {
 class MainActivity : ComponentActivity() {
     private val pulse get() = application as PulseApplication
     private val store get() = pulse.store
-    private val openChat = mutableStateOf<String?>(null)
+    /** The account and the chat: a chat of one account never opens in another */
+    private val openChat = mutableStateOf<Pair<String, String>?>(null)
     private val answerCall = mutableStateOf(false)
     private val shared = mutableStateOf<Pair<String, List<android.net.Uri>>?>(null)
     private val version by lazy { packageManager.getPackageInfo(packageName, 0).versionName ?: "" }
@@ -101,7 +99,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         ticker.post(checkUpdates)
         if (savedInstanceState == null) {
-            openChat.value = intent.getStringExtra("chat")
+            goTo(intent)
             answerCall.value = intent.action == "call:answer"
             takeShared(intent)
             if (Build.VERSION.SDK_INT >= 33) permissions.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -124,8 +122,9 @@ class MainActivity : ComponentActivity() {
             PulseTheme(dark) {
                 Box(Modifier.fillMaxSize().background(LocalSoft.current.paper)) {
                     val signedIn = store.auth.isAuthenticated.value
-                    LaunchedEffect(signedIn) {
-                        if (signedIn) ConnectionService.start(applicationContext) else ConnectionService.stop(applicationContext)
+                    val connected = Accounts.list.any { it.signedIn }
+                    LaunchedEffect(connected) {
+                        if (connected) ConnectionService.start(applicationContext) else ConnectionService.stop(applicationContext)
                     }
                     val calling = Calls.stage != Calls.Stage.IDLE || GroupCalls.busy
                     LaunchedEffect(calling) { if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(calling); setTurnScreenOn(calling) } }
@@ -135,9 +134,11 @@ class MainActivity : ComponentActivity() {
                             if (store.auth.isBanned.value) BannedScreen { store.auth.isBanned.value = false }
                             else if (signedIn && store.auth.waitsForLink.value) LinkScreen(store)
                             else if (signedIn) {
-                                Root(theme) {
-                                    theme = it
-                                    prefs.edit().putString("theme", it).apply()
+                                key(Accounts.slot) {
+                                    Root(theme) {
+                                        theme = it
+                                        prefs.edit().putString("theme", it).apply()
+                                    }
                                 }
                             } else {
                                 AuthScreen(store)
@@ -145,7 +146,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     DustLayer()
-                    store.linkRequest?.let { if (!AppLock.locked) LetInSheet(store, it) }
+                    Accounts.list.firstOrNull { it.store.linkRequest != null }?.store?.let { asked -> asked.linkRequest?.let { if (!AppLock.locked) LetInSheet(asked, it) } }
                     if (AppLock.locked) LockScreen()
                     if (GroupCalls.busy) {
                         if (!GroupCalls.minimised) {
@@ -154,7 +155,7 @@ class MainActivity : ComponentActivity() {
                         }
                     } else if (calling && !Calls.minimised) {
                         BackHandler { if (Calls.stage != Calls.Stage.INCOMING) Calls.minimised = true }
-                        CallScreen(store, answerCall.value) { answerCall.value = false }
+                        CallScreen(Calls.store ?: store, answerCall.value) { answerCall.value = false }
                     }
                 }
             }
@@ -166,11 +167,11 @@ class MainActivity : ComponentActivity() {
         var tab by remember { mutableIntStateOf(0) }
         var person by remember { mutableStateOf<String?>(null) }
         var proxy by remember { mutableStateOf(false) }
-        val chat = openChat.value
+        val chat = openChat.value?.takeIf { it.first == Accounts.slot }?.second
         val open = { user: String ->
             store.open(user)
             person = null
-            openChat.value = user
+            openChat.value = Accounts.slot to user
         }
 
         when {
@@ -230,10 +231,17 @@ class MainActivity : ComponentActivity() {
         if (intent.action == "call:answer") answerCall.value = true
         if (intent.action?.startsWith("call") == true) { Calls.minimised = false; GroupCalls.minimised = false }
         takeShared(intent)
-        intent.getStringExtra("chat")?.let {
-            store.open(it)
-            openChat.value = it
-        }
+        goTo(intent)
+    }
+
+    /** From a notification: first the account it came to, then the chat */
+    private fun goTo(intent: Intent) {
+        val chat = intent.getStringExtra("chat") ?: return
+        val account = Accounts.of(intent.getStringExtra("slot")) ?: return
+        Accounts.select(account)
+        if (Accounts.current !== account || !account.signedIn) return
+        account.store.open(chat)
+        openChat.value = account.slot to chat
     }
 
     /** Text and files from the "Share" menu of another app */
@@ -253,18 +261,18 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         AppLock.back()
-        store.foreground = true
+        Accounts.foreground = true
         Dust.visible = true
-        store.relay.reconnectIfNeeded()
+        Accounts.list.forEach { it.store.relay.reconnectIfNeeded() }
         store.active?.let { store.markRead(it) }
     }
 
     override fun onStop() {
         super.onStop()
-        store.foreground = false
+        Accounts.foreground = false
         Dust.visible = false
         AppLock.hide()
-        store.save(now = true)
+        Accounts.list.forEach { it.store.save(now = true) }
     }
 
     override fun onDestroy() {

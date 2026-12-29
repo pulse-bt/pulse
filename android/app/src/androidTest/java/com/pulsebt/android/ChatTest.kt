@@ -76,6 +76,134 @@ class ChatTest {
         assertTrue("Запись не дошла до $clock", seen == true)
     }
 
+    /** Two accounts on one phone, both on the line, and nothing of one is ever seen in the other */
+    private fun accounts(phone: (String) -> org.json.JSONObject) {
+        val a = main { Accounts.current }
+        fun mine(who: Account, chat: String, text: String) = who.store.messages[chat].orEmpty().count { it.mine && it.text == text }
+        fun theirs(who: Account, chat: String, text: String) = who.store.messages[chat].orEmpty().count { !it.mine && it.text == text }
+        fun signUp(mail: String, name: String): Account {
+            main { Accounts.add() }
+            assertTrue(main { !Accounts.current.signedIn && Accounts.current.store.rooms.isEmpty() })
+            main { Accounts.homeFor(mail)!!.let { it.auth.register(mail, "secret1", "", name, "Вторая", it.store::signedIn) } }
+            wait("вход $name") { Accounts.current.store.username == name && Accounts.current.store.relay.isConnected }
+            return main { Accounts.current }
+        }
+        main {
+            a.store.sendText(bot, "первый", 0, null)
+            a.store.setBlocked("echobot2", true)
+            a.store.setMuted(bot, true)
+            a.store.setNick(bot, "Робот")
+            Pref.strangers = "ask"
+            Walls.set(app, bot, Wall("dots"))
+        }
+        wait("ответ первому") { theirs(a, bot, "первый") == 1 }
+        val b = signUp("android2@x.test", "androidtwo")
+
+        // A clean account, and the first one is still on the line
+        main {
+            assertTrue(a.store.relay.isConnected && a.signedIn)
+            assertEquals(listOf(ChatStore.SAVED), b.store.rooms.map { it.user })
+            assertTrue(!b.store.isBlocked("echobot2") && !b.store.isMuted(bot) && b.store.name(bot) != "Робот")
+            assertEquals("chats", Pref.strangers)
+            assertEquals("ask", Pref.text(Pref.STRANGERS, a.slot))
+            assertTrue(Walls.own(app, bot) == null)
+            assertTrue(a.auth.token != b.auth.token && a.store.crypto.publicKeyBase64 != b.store.crypto.publicKeyBase64)
+        }
+        shot("accounts-second")
+
+        // Answers come to the one who asked
+        main { b.store.sendText(bot, "второй", 0, null) }
+        wait("ответ второму") { theirs(b, bot, "второй") == 1 }
+        main { assertEquals(0, theirs(a, bot, "второй") + mine(a, bot, "второй") + theirs(b, bot, "первый")) }
+
+        // Both write at once while the screen jumps between them
+        repeat(12) { n -> main { Accounts.select(if (n % 2 == 0) a else b); a.store.sendText(bot, "а$n", 0, null); b.store.sendText(bot, "б$n", 0, null) } }
+        wait("все ответы обоим") { (0 until 12).all { theirs(a, bot, "а$it") == 1 && theirs(b, bot, "б$it") == 1 } }
+        main {
+            assertTrue(a.store.messages.values.flatten().none { it.text.startsWith("б") && it.text.length <= 3 })
+            assertTrue(b.store.messages.values.flatten().none { it.text.startsWith("а") && it.text.length <= 3 })
+        }
+
+        // A message for the hidden account arrives at once, only there, and an answer from the notification leaves from it
+        main { Accounts.select(b); a.store.sendText("echobot3", "жду", 0, null) }
+        wait("бот ответил первому") { theirs(a, "echobot3", "жду") == 1 }
+        val before = main { a.store.messages["echobot3"].orEmpty().size }
+        phone("write/androiduser")
+        wait("сообщение скрытому аккаунту") { a.store.messages["echobot3"].orEmpty().size > before }
+        assertTrue(main { b.store.room("echobot3") == null })
+        val answer = Intent(app, NoteReceiver::class.java).putExtra("chat", "echobot3").putExtra("slot", a.slot)
+        androidx.core.app.RemoteInput.addResultsToIntent(arrayOf(androidx.core.app.RemoteInput.Builder("text").build()), answer, android.os.Bundle().apply { putCharSequence("text", "из шторки") })
+        main { NoteReceiver().onReceive(app, answer) }
+        wait("ответ из шторки") { theirs(a, "echobot3", "из шторки") == 1 }
+        assertTrue(main { b.store.room("echobot3") == null })
+
+        // A chat of one account does not open in the other
+        app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("chat", bot).putExtra("slot", a.slot))
+        wait("уведомление открыло первый аккаунт") { Accounts.current === a }
+        Thread.sleep(1_500)
+        main { Accounts.select(b) }
+        Thread.sleep(1_500)
+        assertTrue("Чат первого остался на экране", screen.findObject(By.desc("Стикеры")) == null)
+
+        // They write to each other and share a file: removing it in one leaves it in the other
+        val data = ByteArray(300_000) { (it * 7).toByte() }
+        val file = File(app.cacheDir, "own.bin").apply { writeBytes(data) }
+        main { b.store.sendDocument("androiduser", Uri.fromFile(file), 0, null) }
+        wait("файл первому") { a.store.messages["androidtwo"].orEmpty().any { it.kind == "file" } }
+        assertTrue(main { a.store.room("androidtwo")!!.asks }) // the first one asked strangers to wait
+        main { a.store.letIn("androidtwo") }
+        val sent = main { a.store.messages["androidtwo"]!!.first { it.kind == "file" } }
+        wait("файл открылся") { a.store.isHere(a.store.messages["androidtwo"]!!.first { it.id == sent.id }) && b.store.messages["androiduser"]!!.any { it.id == sent.id && it.status >= Status.DELIVERED } }
+        main { b.store.delete("androiduser", b.store.messages["androiduser"]!!.first { it.id == sent.id }, false) }
+        Thread.sleep(1_000)
+        assertArrayEquals(data, a.store.mediaFile(sent.id).readBytes())
+
+        // A call to the hidden account rings and belongs to it, the screen stays
+        phone("call/androiduser")
+        wait("звонок скрытому", 30) { Calls.stage == Calls.Stage.INCOMING }
+        main { assertTrue(Calls.store === a.store && Accounts.current === b) }
+        shot("accounts-call")
+        main { Accounts.select(a); assertTrue("Аккаунт сменился во время звонка", Accounts.current === b); Calls.answer() }
+        wait("разговор скрытого", 40) { Calls.stage == Calls.Stage.LIVE }
+        phone("hang")
+        wait("конец звонка", 20) { !Calls.busy }
+
+        // The same account cannot be added twice, and there is a limit
+        main { Accounts.add() }
+        main { assertTrue(Accounts.homeFor("ANDROID@x.test") == null); assertTrue(Accounts.current === a && Accounts.list.size == 2) }
+        val c = signUp("android3@x.test", "androidthree")
+        main { Accounts.add(); assertTrue(Accounts.list.size == Accounts.LIMIT && Accounts.current === c) }
+
+        // Signing out of one touches nobody else, and it finds its things again
+        main { Accounts.select(b); b.store.setNick(bot, "Железка"); b.store.signOut(); b.auth.signOut(); Accounts.leave(b) }
+        main { assertTrue(b !in Accounts.list && a.signedIn && c.signedIn && a.store.name(bot) == "Робот") }
+        main { a.store.sendText(bot, "после", 0, null) }
+        wait("первый работает") { theirs(a, bot, "после") == 1 }
+        main { Accounts.add(); Accounts.homeFor("android2@x.test")!!.let { it.auth.login("android2@x.test", "secret1", it.store::signedIn) } }
+        wait("возвращение второго") { Accounts.current.store.username == "androidtwo" && Accounts.current.store.relay.isConnected }
+        main {
+            val again = Accounts.current
+            assertEquals(b.slot, again.slot)
+            assertTrue(!again.auth.waitsForLink.value && again.store.name(bot) == "Железка" && mine(again, bot, "второй") == 1)
+        }
+
+        // What a restart reads: the list, and a token of its own for each
+        main {
+            val saved = app.getSharedPreferences("pulse_accounts", android.content.Context.MODE_PRIVATE).getString("slots", "")!!.split(',')
+            assertEquals(Accounts.list.map { it.slot }, saved)
+            assertEquals(3, saved.map { String(SecureStore(app, it).get("jwt")!!) }.toSet().size)
+        }
+        app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        screen.wait(Until.findObject(By.text("Профиль")), 10_000)?.click()
+        assertTrue("Нет списка аккаунтов", screen.wait(Until.hasObject(By.text("@androidthree")), 10_000) == true)
+        shot("accounts-list")
+        main {
+            Accounts.list.filter { it !== a }.forEach { it.store.signOut(); it.auth.signOut(); Accounts.leave(it) }
+            assertTrue(Accounts.current === a && Accounts.list.size == 1)
+            a.store.setBlocked("echobot2", false); a.store.setMuted(bot, false); a.store.setNick(bot, ""); Pref.strangers = "chats"
+        }
+    }
+
     @Test
     fun everythingComesBack() {
         listOf("CAMERA", "RECORD_AUDIO", "POST_NOTIFICATIONS").forEach {
@@ -600,6 +728,8 @@ class ChatTest {
         shot("marks")
         main { store.clear("echobot3", true); store.sendText("echobot3", "исчезнет", 0, null) }
         wait("очистка у обоих") { store.messages["echobot3"].orEmpty().none { it.mine } }
+
+        accounts(::phone)
 
         assertEquals("важное и ░░░░░ ░░░", Marks.plain("**важное** и ||тайна тут||"))
         assertEquals("тайна", Marks.read("||тайна||", true).first)

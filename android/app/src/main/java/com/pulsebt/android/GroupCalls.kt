@@ -89,7 +89,8 @@ object GroupCalls {
     val title: String get() = store.room(key)?.title ?: ""
 
     private lateinit var app: Context
-    private lateinit var store: ChatStore
+    /** Always the account on the screen: it cannot be changed during a call */
+    private val store get() = Accounts.current.store
     private val main = Handler(Looper.getMainLooper())
     val device: String = UUID.randomUUID().toString()
     private val links = HashMap<String, Link>()
@@ -107,7 +108,7 @@ object GroupCalls {
     private var capturer: CameraVideoCapturer? = null
     private var helper: SurfaceTextureHelper? = null
 
-    fun setup(context: Context, store: ChatStore) { app = context; this.store = store }
+    fun setup(context: Context) { app = context }
 
     private fun say(text: String) = Toast.makeText(app, text, Toast.LENGTH_LONG).show()
     private fun now() = System.currentTimeMillis()
@@ -196,7 +197,7 @@ object GroupCalls {
 
     /** The server sees a new id each time, so it cannot tell that these signals belong to one call */
     private fun send(signal: JSONObject, to: String) {
-        if (!store.isBlocked(to)) Calls.send(signal.put("g", key.drop(1)), to, UUID.randomUUID().toString())
+        if (!store.isBlocked(to)) Calls.send(signal.put("g", key.drop(1)), to, UUID.randomUUID().toString(), store)
     }
 
     fun handle(signal: JSONObject, from: String) {
@@ -276,7 +277,7 @@ object GroupCalls {
     }
 
     private fun ring(group: String, begun: Long) {
-        if (busy || Calls.busy || store.isMuted(group) || Pref.who == "nobody" || !Calls.awake()) return
+        if (busy || Calls.busy || store.isMuted(group) || Pref.who == "nobody" || !Calls.awake(store.slot)) return
         if (abs((declined[group] ?: 0) - begun) < 5_000) return
         key = group
         minimised = false

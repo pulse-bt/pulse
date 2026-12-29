@@ -62,18 +62,19 @@ data class Wall(val kind: String = "tone", val color: String = "", val dim: Int 
 object Walls {
     private const val ALL = "*"
     private var turn by mutableIntStateOf(0)
-    private fun prefs(context: Context) = context.getSharedPreferences("pulse_walls", Context.MODE_PRIVATE)
-    fun file(context: Context, name: String) = File(File(context.filesDir, "walls").apply { mkdirs() }, name.filter { it.isLetterOrDigit() || it == '-' || it == '.' })
+    private fun prefs(context: Context, slot: String = Accounts.slot) = context.getSharedPreferences("pulse_walls" + Accounts.suffix(slot), Context.MODE_PRIVATE)
+    private fun folder(context: Context, slot: String = Accounts.slot) = File(context.filesDir, "walls" + Accounts.suffix(slot))
+    fun file(context: Context, name: String) = File(folder(context).apply { mkdirs() }, name.filter { it.isLetterOrDigit() || it == '-' || it == '.' })
 
     fun own(context: Context, user: String?): Wall? { turn; return prefs(context).getString(user ?: ALL, null)?.let(Wall::from) }
     fun of(context: Context, user: String?): Wall = own(context, user) ?: own(context, null) ?: Wall()
 
     /** Null for [user]: for all chats. Null for [wall]: as in the other chats. */
-    fun set(context: Context, user: String?, wall: Wall?) {
-        prefs(context).edit().apply { if (wall == null) remove(user ?: ALL) else putString(user ?: ALL, wall.text) }.commit()
+    fun set(context: Context, user: String?, wall: Wall?, slot: String = Accounts.slot) {
+        prefs(context, slot).edit().apply { if (wall == null) remove(user ?: ALL) else putString(user ?: ALL, wall.text) }.commit()
         // Photos nobody uses any more
-        val used = prefs(context).all.values.mapNotNull { (it as? String)?.let(Wall::from)?.photo }.toSet()
-        File(context.filesDir, "walls").listFiles()?.filter { it.name !in used }?.forEach { it.delete() }
+        val used = prefs(context, slot).all.values.mapNotNull { (it as? String)?.let(Wall::from)?.photo }.toSet()
+        folder(context, slot).listFiles()?.filter { it.name !in used }?.forEach { it.delete() }
         turn++
     }
 
@@ -83,17 +84,18 @@ object Walls {
         return withContext(Dispatchers.IO) { try { file(context, name).writeBytes(jpeg); name } catch (_: Exception) { null } }
     }
 
-    fun erase(context: Context) {
-        prefs(context).edit().clear().commit()
-        File(context.filesDir, "walls").deleteRecursively()
+    fun erase(context: Context, slot: String) {
+        prefs(context, slot).edit().clear().commit()
+        folder(context, slot).deleteRecursively()
         turn++
     }
 
     /** A person took another name */
-    fun move(context: Context, old: String, new: String) {
-        val wall = own(context, old) ?: return
-        if (own(context, new) == null) prefs(context).edit().putString(new, wall.text).commit()
-        set(context, old, null)
+    fun move(context: Context, old: String, new: String, slot: String) {
+        val own = prefs(context, slot)
+        val wall = own.getString(old, null)?.let(Wall::from) ?: return
+        if (own.getString(new, null) == null) own.edit().putString(new, wall.text).commit()
+        set(context, old, null, slot)
     }
 }
 

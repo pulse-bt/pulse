@@ -119,7 +119,10 @@ object Calls {
         private set
 
     private lateinit var app: Context
-    private lateinit var store: ChatStore
+    /** The account this call belongs to. It may differ from the one on the screen. */
+    var store by mutableStateOf<ChatStore?>(null)
+        private set
+    private val home get() = store!!
     private val main = Handler(Looper.getMainLooper())
     private val device = UUID.randomUUID().toString()
     private val audio by lazy { app.getSystemService(AudioManager::class.java) }
@@ -163,21 +166,23 @@ object Calls {
         get() = Pref.on("calls_bg")
         set(value) = Pref.set("calls_bg", value)
 
-    fun setup(context: Context, store: ChatStore) {
+    fun setup(context: Context) {
         app = context
-        this.store = store
-        GroupCalls.setup(context, store)
-        store.relay.onCall = ::received
-        store.relay.onCallState = { id, got ->
-            // The server answers for each signal; only the offer matters here
-            if (id == call && stage == Stage.CALLING && !reached) { if (got) reached = true else finish("Сейчас не в сети") }
-        }
+        GroupCalls.setup(context)
         notes.createNotificationChannel(NotificationChannel("pulse_calls", "Входящие звонки", NotificationManager.IMPORTANCE_HIGH).apply {
             setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build())
             enableVibration(true)
             vibrationPattern = longArrayOf(0, 800, 1200)
         })
         notes.createNotificationChannel(NotificationChannel("pulse_call_live", "Текущий звонок", NotificationManager.IMPORTANCE_LOW))
+    }
+
+    fun listen(to: ChatStore) {
+        to.relay.onCall = { from, id, payload -> received(to, from, id, payload) }
+        to.relay.onCallState = { id, got ->
+            // The server answers for each signal; only the offer matters here
+            if (to === store && id == call && stage == Stage.CALLING && !reached) { if (got) reached = true else finish("Сейчас не в сети") }
+        }
     }
 
     private fun say(text: String) = Toast.makeText(app, text, Toast.LENGTH_LONG).show()
@@ -188,9 +193,10 @@ object Calls {
     fun start(user: String) {
         if (busy) return
         if (GroupCalls.busy) return say("Сначала заверши текущий звонок")
-        if (store.isBlocked(user)) return say("Контакт заблокирован. Сначала разблокируй")
-        if (!store.relay.isConnected) return say("Нет связи с сервером")
-        if ((store.people[user]?.proto ?: 0) < 3) return say("У собеседника старая версия Pulse, она не умеет звонить")
+        store = Accounts.current.store
+        if (home.isBlocked(user)) return say("Контакт заблокирован. Сначала разблокируй")
+        if (!home.relay.isConnected) return say("Нет связи с сервером")
+        if ((home.people[user]?.proto ?: 0) < 3) return say("У собеседника старая версия Pulse, она не умеет звонить")
         (app as PulseApplication).voice.stopPlaying()
         begin(user, UUID.randomUUID().toString(), true, Stage.CALLING)
         CallService.start(app)
@@ -241,27 +247,41 @@ object Calls {
 
     private fun signal(t: String) = JSONObject().put("t", t).put("dev", device)
 
-    fun send(signal: JSONObject, to: String = user, id: String = call) = store.withPeer(to) { ready, _ ->
-        if (ready) store.crypto.encryptOnline(signal.toString().toByteArray(), "online:$to")?.let {
-            store.relay.sendCall(to, id, "E2E2:" + Base64.encodeToString(it, Base64.NO_WRAP))
+    fun send(signal: JSONObject, to: String = user, id: String = call, own: ChatStore = home) = own.withPeer(to) { ready, _ ->
+        if (ready) own.crypto.encryptOnline(signal.toString().toByteArray(), "online:$to")?.let {
+            own.relay.sendCall(to, id, "E2E2:" + Base64.encodeToString(it, Base64.NO_WRAP))
         }
     }
 
-    private fun received(from: String, id: String, payload: String) {
-        if (store.isBlocked(from)) return
+    private fun received(own: ChatStore, from: String, id: String, payload: String) {
+        if (own.isBlocked(from)) return
         val cipher = try { Base64.decode(payload.removePrefix("E2E2:"), Base64.DEFAULT) } catch (_: Exception) { return }
-        fun open() = store.crypto.decryptOnline(cipher, "online:$from")?.let { try { JSONObject(String(it)) } catch (_: Exception) { null } }
-        store.withPeer(from) { _, _ ->
-            if (store.isBlocked(from)) return@withPeer
+        fun open() = own.crypto.decryptOnline(cipher, "online:$from")?.let { try { JSONObject(String(it)) } catch (_: Exception) { null } }
+        own.withPeer(from) { _, _ ->
+            if (own.isBlocked(from)) return@withPeer
             val signal = open()
-            if (signal != null) handle(signal, from, id)
-            else store.withPeer(from, refresh = true) { _, _ -> if (!store.isBlocked(from)) open()?.let { handle(it, from, id) } }
+            if (signal != null) handle(own, signal, from, id)
+            else own.withPeer(from, refresh = true) { _, _ -> if (!own.isBlocked(from)) open()?.let { handle(own, it, from, id) } }
         }
+    }
+
+    /** A signal for one account must never touch, or be answered by, a call of another */
+    private fun handle(own: ChatStore, signal: JSONObject, from: String, id: String) {
+        if (signal.has("g")) { // calls of a group ring only for the account on the screen
+            if (own === Accounts.current.store) GroupCalls.handle(signal, from)
+            return
+        }
+        if (own === store) return handle(signal, from, id)
+        if (busy) {
+            if (signal.optString("t") == "offer") send(signal("end").put("why", "busy"), from, id, own)
+            return
+        }
+        store = own
+        handle(signal, from, id)
     }
 
     private fun handle(signal: JSONObject, from: String, id: String) {
         val dev = signal.str("dev")
-        if (signal.has("g")) return GroupCalls.handle(signal, from)
         if (signal.optString("t") == "offer") return incoming(signal, from, id)
         if (id != call || from != user || !busy) return
         when (signal.optString("t")) {
@@ -292,12 +312,12 @@ object Calls {
         }
     }
 
-    private fun accepts(from: String) = awake() && (Pref.who == "all" || Pref.who == "chats" && store.messages[from].orEmpty().any { it.mine })
+    private fun accepts(from: String) = awake(home.slot) && (Pref.text(Pref.WHO, home.slot) == "all" || Pref.text(Pref.WHO, home.slot) == "chats" && home.messages[from].orEmpty().any { it.mine })
 
     /** Whether this phone may ring now */
-    fun awake(): Boolean {
-        if (!Pref.on(Pref.CALLS)) return false
-        if (!store.foreground) {
+    fun awake(slot: String): Boolean {
+        if (!Pref.on(Pref.CALLS, slot)) return false
+        if (!Accounts.foreground) {
             if (!background) return false
             if (Pref.on(Pref.LOW)) {
                 val state = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -324,7 +344,7 @@ object Calls {
         offer = sdp
         send(signal("ring"))
         expire(50) { finish("Пропущенный звонок", tell = false) }
-        ring(store.name(user), "Звонит тебе")
+        ring(home.name(user), if (Accounts.list.size > 1) "Звонит на @${home.username}" else "Звонит тебе")
     }
 
     fun stopRinging() = notes.cancel(CALL_NOTE)
@@ -358,7 +378,7 @@ object Calls {
 
     /** Nothing when the address has to stay hidden and our relay does not answer */
     fun configuration(done: (PeerConnection.RTCConfiguration?) -> Unit) {
-        Api.call("GET", "/api/turn") { answer ->
+        home.auth.api("GET", "/api/turn") { answer ->
             var relays = false
             val servers = (answer.dict.optJSONArray("servers")?.let { a -> List(a.length()) { a.getJSONObject(it) } } ?: emptyList()).mapNotNull { item ->
                 val urls = item.texts("urls").ifEmpty { return@mapNotNull null }
@@ -607,7 +627,7 @@ object Calls {
         val seconds = since?.let { (System.currentTimeMillis() - it) / 1000.0 } ?: 0.0
         if (tell) send(signal("end").apply { if (stage == Stage.INCOMING) put("why", "declined") })
         // The caller writes the call into the chat of both, so a phone that was off also learns about it
-        if (outgoing) store.logCall(user, seconds)
+        if (outgoing) home.logCall(user, seconds)
         finished.addLast(call)
         if (finished.size > 50) finished.removeFirst()
         clean()

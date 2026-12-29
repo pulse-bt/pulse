@@ -7,8 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.core.app.NotificationCompat
 
 /** What this phone remembers about its owner */
-class MyProfile(private val context: Context) {
-    private val prefs = context.getSharedPreferences("pulse_prefs", Context.MODE_PRIVATE)
+class MyProfile(private val context: Context, slot: String) {
+    private val prefs = context.getSharedPreferences("pulse_prefs" + Accounts.suffix(slot), Context.MODE_PRIVATE)
     val name = mutableStateOf(prefs.getString("name", Build.MODEL) ?: "Android")
     val username = mutableStateOf(prefs.getString("username", "") ?: "")
     val bio = mutableStateOf(prefs.getString("bio", "") ?: "")
