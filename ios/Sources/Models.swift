@@ -74,6 +74,7 @@ struct ChatMessage: Identifiable, Hashable, Codable {
     var options: [String]? = nil // a poll
     var votes: [String: Int]? = nil
     var hush: Bool? = nil        // arrives without a sound
+    var album: String? = nil     // photos sent together have the same one
 }
 
 struct ChatRoom: Identifiable, Hashable, Codable {
@@ -92,6 +93,7 @@ struct ChatRoom: Identifiable, Hashable, Codable {
     var left: Bool? = nil
     var pinnedId: String? = nil  // a message
     var archived: Bool? = nil
+    var asks: Bool? = nil        // a stranger who was not let in yet
 }
 
 extension ChatMessage {

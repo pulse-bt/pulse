@@ -87,6 +87,16 @@ object Pref {
         get() { turn; return prefs.getString("letters", "16")!! }
         set(value) { prefs.edit().putString("letters", value).apply(); turn++ }
 
+    /** What happens to a first message of a stranger: chats, ask */
+    var strangers: String
+        get() { turn; return prefs.getString("strangers", "chats")!! }
+        set(value) { prefs.edit().putString("strangers", value).apply(); turn++ }
+
+    /** Who can add me to a group: all, chats */
+    var adds: String
+        get() { turn; return prefs.getString("adds", "all")!! }
+        set(value) { prefs.edit().putString("adds", value).apply(); turn++ }
+
     /** Corners of the messages, in dp */
     var corners: String
         get() { turn; return prefs.getString("corners", "20")!! }
@@ -263,6 +273,8 @@ private fun Main(store: ChatStore, theme: String, version: String, onTheme: (Str
             SwitchRow("Запретить снимки экрана", Icons.Outlined.Screenshot, Pref.on(Pref.SECRET), "И скрыть чаты в списке приложений") { Pref.set(Pref.SECRET, it) }
             if (Pref.on(Pref.LOCK)) ChoiceRow("Блокировать", Icons.Outlined.Lock, Pref.lockAfter, listOf("0" to "Сразу", "1" to "Через минуту", "5" to "Через 5 минут", "60" to "Через час")) { Pref.lockAfter = it }
             if (signedIn) {
+                ChoiceRow("Незнакомые", Icons.Outlined.PersonAdd, Pref.strangers, listOf("chats" to "Сразу в чаты", "ask" to "В запросы")) { Pref.strangers = it }
+                ChoiceRow("Добавлять в группы", Icons.Outlined.GroupAdd, Pref.adds, listOf("all" to "Все", "chats" to "Мои чаты")) { Pref.adds = it }
                 SwitchRow("Скрывать время входа", Icons.Outlined.VisibilityOff, Pref.on(Pref.UNSEEN), "Все увидят «был(а) недавно»") { store.hideSeen(it) }
                 CardRow("Устройства", Icons.Outlined.Devices, onClick = { onPage(Page.DEVICES) }, note = if (store.deviceCount > 1) "${store.deviceCount}" else null) { Arrow() }
                 CardRow("Заблокированные", Icons.Outlined.Block, onClick = { onPage(Page.BLOCKED) }) { Arrow() }

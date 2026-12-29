@@ -240,6 +240,12 @@ class ChatTest {
         screen.swipe(arrayOf(mic, mic, android.graphics.Point(mic.x - 500, mic.y), android.graphics.Point(mic.x - 500, mic.y)), 60)
         Thread.sleep(2_000)
         assertEquals(voices, count())
+        // Photos sent together come back together
+        val shotBytes = java.io.ByteArrayOutputStream().also { photo.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray()
+        main { repeat(3) { store.sendPhoto(bot, shotBytes, 0, album = "album-1") } }
+        wait("альбом назад") { store.messages[bot]!!.count { !it.mine && it.album == "album-1" } == 3 }
+        Thread.sleep(1_500)
+        shot("album")
         // Without the name of the author, and a message without a sound comes as any other
         main {
             val got = back("sticker")!!

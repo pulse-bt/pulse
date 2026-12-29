@@ -71,37 +71,42 @@ struct ChatView: View {
                     let list = messages
                     ForEach(Array(list.enumerated()), id: \.element.id) { i, msg in
                         let previous = i > 0 ? list[i - 1] : nil
+                        // An album is drawn by its first photo, the others take no place
+                        if oneAlbum(previous, msg) { Color.clear.frame(height: 0).id(msg.id) } else {
+                        let album = self.album(list, i)
                         let newDay = previous.map { !Calendar.current.isDate($0.timestamp, inSameDayAs: msg.timestamp) } ?? true
                         if newDay {
                             Text(When.day(msg.timestamp)).font(.footnote.weight(.medium)).foregroundColor(.quiet).padding(.horizontal, 12).padding(.vertical, 6)
                                 .background(Color.paper.opacity(wall.kind == "photo" ? 0.8 : 0), in: Capsule()).padding(.vertical, 8)
                         }
-                        if msg.id == firstNew {
+                        if album.contains(where: { $0.id == firstNew }) {
                             Text("Новые сообщения").font(.footnote.weight(.medium)).foregroundColor(tone.text).padding(.horizontal, 12).padding(.vertical, 6)
                                 .background(Color.card, in: Capsule()).padding(.vertical, 8)
                         }
                         if msg.kind == "note" { NoteRow(msg: msg).padding(.vertical, 8).id(msg.id) } else {
-                        let next = i + 1 < list.count ? list[i + 1] : nil
+                        let next = i + album.count < list.count ? list[i + album.count] : nil
                         HStack(alignment: .bottom, spacing: 8) {
                         if group != nil, !msg.isFromMe { face(msg, last: !together(msg, next)) }
                         Bubble(
                             msg: msg, tone: tone, isGroup: (user.isEmpty && !saved || group != nil) && !together(previous, msg),
                             onReply: { replyTo = msg; editing = nil; focused = true },
                             onEdit: { editing = msg; replyTo = nil; text = msg.text; focused = true },
-                            onForward: { forwarding = [msg] },
-                            onDelete: { deleting = [msg] },
-                            onPhoto: { focused = false; photo = msg },
+                            onForward: { forwarding = album },
+                            onDelete: { deleting = album },
+                            onPhoto: { focused = false; photo = $0 },
                             onOpen: { open(msg) },
                             onSelect: { selecting = msg },
-                            onChoose: { focused = false; withAnimation(.soft(0.2)) { chosen = [msg.id] } },
-                            onQuote: { id in withAnimation { proxy.scrollTo(id, anchor: .center) } }
+                            onChoose: { focused = false; withAnimation(.soft(0.2)) { chosen = Set(album.map(\.id)) } },
+                            onQuote: { id in withAnimation { proxy.scrollTo(id, anchor: .center) } },
+                            album: album
                         )
                         }
-                        .modifier(Choosing(active: !chosen.isEmpty, on: chosen.contains(msg.id), wash: tone.wash) { chosen.formSymmetricDifference([msg.id]) })
+                        .modifier(Choosing(active: !chosen.isEmpty, on: chosen.contains(msg.id), wash: tone.wash) { chosen.formSymmetricDifference(album.map(\.id)) })
                         .modifier(Arrive(msg: msg))
                         .transition(.asymmetric(insertion: .identity, removal: .identity))
                         .padding(.top, !newDay && !together(previous, msg) ? 10 : 3)
                         .id(msg.id)
+                        }
                         }
                     }
                 }
@@ -151,7 +156,7 @@ struct ChatView: View {
                     if let msg = pinned { pinBar(msg) { withAnimation { proxy.scrollTo(msg.id, anchor: .center) } } }
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { if mesh.isBlocked(user) { blockedBar } else { composer } }
+            .safeAreaInset(edge: .bottom, spacing: 0) { if mesh.isBlocked(user) { blockedBar } else if mesh.rooms.first(where: { $0.id == chatId })?.asks == true { askBar } else { composer } }
             .onAppear {
                 ttl = TTLOption(rawValue: UserDefaults.standard.integer(forKey: "pulse_timer_\(chatId)")) ?? .off
                 if let id = mesh.jump, mesh.message(id, in: chatId) != nil {
@@ -395,6 +400,25 @@ struct ChatView: View {
         }
     }
 
+    /// A stranger wrote: let in or block
+    private var askBar: some View {
+        VStack(spacing: 10) {
+            Text("Пока не примешь, человек не узнает, что ты это видишь").font(.subheadline).foregroundColor(.quiet).multilineTextAlignment(.center)
+            WideButton(title: "Принять") { mesh.letIn(chatId) }
+            WideButton(title: "Заблокировать", soft: true, danger: true) { mesh.setBlocked(true, user); dismiss() }
+        }
+        .padding(14).glass(RoundedRectangle(cornerRadius: 24, style: .continuous)).padding(.horizontal, 12).padding(.bottom, 8)
+    }
+
+    /// The photos that were sent together with the one at `i`, which is the first of them
+    private func album(_ list: [ChatMessage], _ i: Int) -> [ChatMessage] {
+        list[i].album == nil ? [list[i]] : Array(list[i...].prefix { oneAlbum($0, list[i]) })
+    }
+    private func oneAlbum(_ a: ChatMessage?, _ b: ChatMessage) -> Bool {
+        guard let a = a, let key = a.album else { return false }
+        return key == b.album && a.isFromMe == b.isFromMe && a.senderId == b.senderId
+    }
+
     private var blockedBar: some View {
         VStack(spacing: 10) {
             Text("Контакт заблокирован").font(.subheadline).foregroundColor(.quiet)
@@ -601,7 +625,8 @@ struct ChatView: View {
             editing = nil
         } else if !photos.isEmpty {
             let caption = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            for (i, data) in photos.enumerated() { mesh.sendPhoto(data, in: chatId, ttl: ttl, replyTo: i == 0 ? replyTo : nil, caption: i == 0 ? caption : "", hush: hush) }
+            let album = photos.count > 1 ? UUID().uuidString : nil
+            for (i, data) in photos.enumerated() { mesh.sendPhoto(data, in: chatId, ttl: ttl, replyTo: i == 0 ? replyTo : nil, caption: i == 0 ? caption : "", hush: hush, album: album) }
             photos = []
             replyTo = nil
         } else {
@@ -856,11 +881,12 @@ struct Bubble: View {
     let onEdit: () -> Void
     let onForward: () -> Void
     let onDelete: () -> Void
-    let onPhoto: () -> Void
+    let onPhoto: (ChatMessage) -> Void
     let onOpen: () -> Void
     let onSelect: () -> Void
     let onChoose: () -> Void
     let onQuote: (String) -> Void
+    var album: [ChatMessage] = []
     var still: UIImage? = nil // a picture of this message is being taken, with this frame of the video
     @Environment(\.colorScheme) private var scheme
     @State private var pull: CGFloat = 0
@@ -960,6 +986,26 @@ struct Bubble: View {
         return renderer.uiImage
     }
 
+    private var albumGrid: some View {
+        let odd = album.count % 2 // an odd one is wide and comes first
+        let rows = (odd == 1 ? [[album[0]]] : []) + stride(from: odd, to: album.count, by: 2).map { [album[$0], album[$0 + 1]] }
+        return VStack(spacing: 3) {
+            ForEach(rows, id: \.first?.id) { row in
+                HStack(spacing: 3) {
+                    ForEach(row) { one in
+                        Button { onPhoto(one) } label: {
+                            Color.black.opacity(0.08).frame(height: row.count == 1 ? 150 : 116)
+                                .overlay { if let data = one.imageData, let image = AvatarCache.image(data) { Image(uiImage: image).resizable().scaledToFill() } }
+                                .clipped().contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).background { Spot(id: "photo-" + one.id) }.accessibilityLabel("Открыть фото")
+                    }
+                }
+            }
+        }
+        .frame(width: 236).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous)).padding(.horizontal, -7).padding(.top, -3)
+    }
+
     private func love() {
         let adds = tap == "❤️" && msg.reactions?["me"] != tap
         withAnimation(.soft(0.35)) { mesh.react(tap, to: msg) }
@@ -987,8 +1033,12 @@ struct Bubble: View {
                 }
                 .buttonStyle(.plain)
             }
-            if let data = msg.imageData, msg.kind == nil, let image = AvatarCache.image(data) {
-                Button(action: onPhoto) {
+            if album.count > 1 {
+                albumGrid
+                if let caption = msg.caption { Text(Links.text(caption, open: opened)).font(.system(size: 16)).foregroundColor(main).tint(msg.isFromMe ? .white : tone.text).frame(width: 222, alignment: .leading) }
+                footer.frame(maxWidth: .infinity, alignment: .trailing).frame(width: 222)
+            } else if let data = msg.imageData, msg.kind == nil, let image = AvatarCache.image(data) {
+                Button { onPhoto(msg) } label: {
                     Image(uiImage: image).resizable().scaledToFill()
                         .frame(width: 236, height: min(300, max(120, 236 * image.size.height / max(1, image.size.width))))
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))

@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import UIKit
 import UserNotifications
 
 struct VoiceClip {
@@ -11,7 +12,7 @@ struct VoiceClip {
 final class VoiceAndNotifyManager: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var isRecording = false
     @Published var recordingSeconds: Int = 0
-    @Published var playingMessageId: String?
+    @Published var playingMessageId: String? { didSet { if (oldValue == nil) != (playingMessageId == nil) { UIDevice.current.isProximityMonitoringEnabled = playingMessageId != nil } } }
     /// A stopped recording that can be heard before it is sent
     @Published private(set) var draft: VoiceClip?
     static let draftId = "draft"
@@ -28,6 +29,18 @@ final class VoiceAndNotifyManager: NSObject, ObservableObject, AVAudioPlayerDele
     override init() {
         super.init()
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        NotificationCenter.default.addObserver(forName: UIDevice.proximityStateDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.earChanged() }
+    }
+
+    /// At the ear the voice goes to the small speaker, as in a call
+    private func earChanged() {
+        guard let player = player, playingMessageId != nil, !CallCenter.shared.isBusy else { return }
+        let session = AVAudioSession.sharedInstance()
+        let near = UIDevice.current.proximityState
+        if near, session.currentRoute.outputs.contains(where: { $0.portType != .builtInSpeaker }) { return } // headphones
+        try? session.setCategory(near ? .playAndRecord : .playback, mode: .default)
+        try? session.setActive(true)
+        player.play()
     }
 
     func sendLocalNotification(title: String, body: String, sound: Bool = true, chat: String? = nil) {

@@ -76,7 +76,7 @@ struct ChatsView: View {
     @State private var profileUser: RemoteUserProfile?
     @State private var toDelete: ChatRoom?
     @State private var grouping = false
-    @State private var archive = false
+    @State private var folder = "" // "archive", "asks" or the usual list
     @State private var groups = 0
     @State private var searched = false
     @FocusState private var searchFocused: Bool
@@ -87,10 +87,12 @@ struct ChatsView: View {
             return a == b ? $0.lastMessageDate > $1.lastMessageDate : a
         }
     }
-    private var stored: [ChatRoom] { rooms.filter { $0.archived == true } }
+    private var stored: [ChatRoom] { rooms.filter { place($0) == "archive" } }
+    private var asking: [ChatRoom] { rooms.filter { place($0) == "asks" } }
+    private func place(_ room: ChatRoom) -> String { room.asks == true ? "asks" : room.archived == true ? "archive" : "" }
     private var foundRooms: [ChatRoom] {
         let q = OnlineRelayManager.clean(query)
-        return q.isEmpty ? rooms.filter { ($0.archived == true) == archive } : rooms.filter { room in
+        return q.isEmpty ? rooms.filter { place($0) == folder } : rooms.filter { room in
             room.title.lowercased().contains(q)
                 || mesh.peerUsername(room.id).flatMap { mesh.profiles[$0]?.shownName.lowercased().contains(q) } == true
         }
@@ -106,18 +108,12 @@ struct ChatsView: View {
 
     var body: some View {
         List {
-            if !archive, !stored.isEmpty, OnlineRelayManager.clean(query).isEmpty {
-                let unread = stored.reduce(0) { $0 + ($1.unread ?? 0) }
-                Button { withAnimation(.soft(0.25)) { archive = true } } label: {
-                    HStack(spacing: 28) {
-                        Image(systemName: "archivebox").font(.system(size: 20)).foregroundColor(.quiet).frame(width: 28)
-                        Text("Архив").font(.system(size: 16)).foregroundColor(.ink)
-                        Spacer()
-                        Text("\(unread > 0 ? unread : stored.count)").font(.system(size: 13)).foregroundColor(.quiet)
-                    }
-                    .padding(.horizontal, 32).frame(minHeight: 48).contentShape(Rectangle())
+            if folder.isEmpty, OnlineRelayManager.clean(query).isEmpty {
+                if !asking.isEmpty { folderRow("asks", "Запросы", "person.badge.plus", asking.count) }
+                if !stored.isEmpty {
+                    let unread = stored.reduce(0) { $0 + ($1.unread ?? 0) }
+                    folderRow("archive", "Архив", "archivebox", unread > 0 ? unread : stored.count)
                 }
-                .buttonStyle(.plain).plainRow()
             }
             ForEach(foundRooms) { room in
                 Button { path = [room.id] } label: { ChatRow(room: room) }
@@ -179,7 +175,7 @@ struct ChatsView: View {
                 ForEach(found) { msg in
                     Button { mesh.jump = msg.id; path = [msg.chatId] } label: { FoundRow(msg: msg, words: query.trimmingCharacters(in: .whitespaces)) }.buttonStyle(.plain).plainRow()
                 }
-            } else if !rooms.contains(where: { $0.id != MeshManager.savedId }) {
+            } else if folder.isEmpty, !rooms.contains(where: { $0.id != MeshManager.savedId }) {
                 VStack(spacing: 10) {
                     MotionIcon(name: "friend", play: .once(1), size: 132)
                     Text("Здесь появятся чаты").font(.title2.weight(.semibold)).foregroundColor(.ink)
@@ -206,6 +202,7 @@ struct ChatsView: View {
         .overlay(alignment: .bottomTrailing) { ProxyCircle(onTap: onProxy).padding(.trailing, 16).padding(.bottom, 84) }
         .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(for: String.self) { ChatView(chatId: $0) }
+        .onChange(of: asking.isEmpty) { if $0, folder == "asks" { folder = "" } }
         .onChange(of: query) { mesh.onlineRelay.searchUsers(query: $0) }
         .onAppear { for room in rooms { mesh.peerUsername(room.id).map { mesh.withPeer($0) { _ in } } } }
         .sheet(item: $profileUser) { user in
@@ -219,6 +216,19 @@ struct ChatsView: View {
         .confirmationDialog(toDelete.flatMap { mesh.peerUsername($0.id) }.map(MeshManager.isGroupKey) == true ? "Выйти из группы и удалить чат?" : "Удалить чат с этого телефона?", isPresented: Binding(get: { toDelete != nil }, set: { if !$0 { toDelete = nil } }), titleVisibility: .visible) {
             Button("Удалить чат", role: .destructive) { toDelete.map { mesh.deleteRoom(chatId: $0.id) } }
         }
+    }
+
+    private func folderRow(_ key: String, _ title: String, _ icon: String, _ count: Int) -> some View {
+        Button { withAnimation(.soft(0.25)) { folder = key } } label: {
+            HStack(spacing: 28) {
+                Image(systemName: icon).font(.system(size: 20)).foregroundColor(.quiet).frame(width: 28)
+                Text(title).font(.system(size: 16)).foregroundColor(.ink)
+                Spacer()
+                Text("\(count)").font(.system(size: 13)).foregroundColor(.quiet)
+            }
+            .padding(.horizontal, 32).frame(minHeight: 48).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).plainRow()
     }
 
     private var header: some View {
@@ -237,11 +247,11 @@ struct ChatsView: View {
                 Button(action: closeSearch) { GlassMotion(name: "search", play: .turn(true), from: false) }.accessibilityLabel("Закрыть поиск")
             } else {
                 HStack(spacing: 8) {
-                    if archive {
-                        Button { withAnimation(.soft(0.25)) { archive = false } } label: { Image(systemName: "chevron.left").font(.system(size: 17, weight: .semibold)).foregroundColor(.ink).frame(width: 28, height: 44).contentShape(Rectangle()) }
+                    if !folder.isEmpty {
+                        Button { withAnimation(.soft(0.25)) { folder = "" } } label: { Image(systemName: "chevron.left").font(.system(size: 17, weight: .semibold)).foregroundColor(.ink).frame(width: 28, height: 44).contentShape(Rectangle()) }
                             .accessibilityLabel("Назад к чатам")
                     }
-                    Text(archive ? "Архив" : "Чаты").font(.system(size: 20, weight: .semibold)).foregroundColor(.ink)
+                    Text(folder == "archive" ? "Архив" : folder == "asks" ? "Запросы" : "Чаты").font(.system(size: 20, weight: .semibold)).foregroundColor(.ink)
                     if !mesh.onlineRelay.isConnected {
                         ProgressView().controlSize(.small).accessibilityLabel("Подключение")
                     }
@@ -267,7 +277,7 @@ struct ChatsView: View {
         withAnimation(.soft(0.25)) {
             mesh.rooms[i].archived = room.archived == true ? nil : true
             if mesh.rooms[i].archived == true { mesh.rooms[i].pinned = false }
-            if stored.isEmpty { archive = false }
+            if stored.isEmpty { folder = "" }
         }
         mesh.saveHistory()
     }

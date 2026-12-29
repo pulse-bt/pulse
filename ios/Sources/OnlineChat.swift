@@ -25,6 +25,7 @@ struct Envelope: Codable {
     var to: String? = nil      // copy for my other devices: the chat, a username or "#group"
     var mid: String? = nil     // ... and the id of the message there
     var q: Int? = nil          // 1: arrives without a sound
+    var al: String? = nil      // photos sent together have the same one
 }
 
 /// Edits, reactions and read marks that still have to reach the server.
@@ -174,6 +175,7 @@ extension MeshManager {
             if let i = rooms.firstIndex(where: { $0.id == chatId }) {
                 rooms[i].unread = (rooms[i].unread ?? 0) + (room.unread ?? 0)
                 if room.pinned == true { rooms[i].pinned = true }
+                if room.asks != true { rooms[i].asks = nil }
                 rooms[i].draft = rooms[i].draft ?? room.draft
                 rooms[i].pinnedId = rooms[i].pinnedId ?? room.pinnedId
             }
@@ -317,6 +319,7 @@ extension MeshManager {
         env.ttl = msg.ttlSeconds > 0 ? msg.ttlSeconds : nil
         env.fwd = msg.forwardedFrom
         env.q = msg.hush == true ? 1 : nil
+        env.al = msg.album
         env.o = msg.options
         env.kp = msg.file != nil && (deviceCount > 1 || peerUsername(msg.chatId).map(Self.isGroupKey) == true) ? 1 : nil
         return env
@@ -540,6 +543,7 @@ extension MeshManager {
             msg.waveform = env.w
             msg.forwardedFrom = env.fwd
             msg.hush = env.q == 1 ? true : nil
+            msg.album = env.k == "photo" ? env.al.map { String($0.prefix(40)) } : nil
             msg.keep = env.kp == 1 || group ? true : nil
             if known {
                 msg.kind = env.k
@@ -570,6 +574,7 @@ extension MeshManager {
         let group = Self.isGroupKey(key)
         if !group, !rooms.contains(where: { $0.id == msg.chatId }) {
             _ = openOnlineChat(username: key)
+            if !msg.isFromMe, UserDefaults.standard.string(forKey: Pref.strangers) == "ask", let i = rooms.firstIndex(where: { $0.id == msg.chatId }) { rooms[i].asks = true }
             DispatchQueue.main.async { self.findRenamed() }
         }
         let isNew = !(messagesByChat[msg.chatId] ?? []).contains { $0.id == msg.id }
@@ -585,6 +590,7 @@ extension MeshManager {
             if !isMuted(key) { rooms[i].archived = nil } // an archived chat comes back, unless it is muted
         }
         PushManager.clearPlaceholders()
+        if let i = i, rooms[i].asks == true { return } // quietly
         let calledMe = group && msg.isText && msg.text.lowercased().range(of: "@\(myUsername)(?![a-z0-9_])", options: .regularExpression) != nil
         if !isMuted(key) || calledMe {
             let title = group ? "\(msg.senderName) в «\(i.map { rooms[$0].title } ?? "Группа")»" : msg.senderName
@@ -594,6 +600,7 @@ extension MeshManager {
 
     /// In a group only the author learns that the message was read
     private func sendRead(_ list: [ChatMessage], _ key: String) {
+        if rooms.contains(where: { $0.id == Self.onlinePrefix + key && $0.asks == true }) { return } // a stranger does not learn that the message was seen
         guard Self.isGroupKey(key) else { return sendControl(Envelope(k: "read", ids: list.map(\.id)), to: key) }
         for (author, own) in Dictionary(grouping: list, by: \.senderId) where groupPeers(key).contains(author) {
             outbox.append(OutboxItem(id: UUID().uuidString, to: author, envelope: Envelope(k: "read", ids: own.map(\.id), g: String(key.dropFirst()))))
@@ -655,6 +662,7 @@ extension MeshManager {
         copy.kind = msg.kind
         copy.sticker = msg.sticker
         copy.options = msg.options
+        copy.album = msg.album
         copy.forwardedFrom = named ? msg.forwardedFrom ?? (msg.isFromMe ? myName : msg.senderName) : nil
         appendMessage(copy)
         transmit(copy)

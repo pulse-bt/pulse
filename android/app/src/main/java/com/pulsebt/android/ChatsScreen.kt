@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.MarkChatUnread
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -79,7 +80,8 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
     var searched by remember { mutableStateOf(false) }
     var grouping by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<String?>(null) }
-    var archive by remember { mutableStateOf(false) }
+    var folder by remember { mutableStateOf("") } // "archive", "asks" or the usual list
+    val archive = folder == "archive"
     val q = OnlineRelayManager.clean(query)
 
     LaunchedEffect(q) {
@@ -89,10 +91,11 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
     LaunchedEffect(Unit) { store.rooms.toList().forEach { store.withPeer(it.user) } }
 
     val hidden = store.rooms.filter { it.archived }
-    LaunchedEffect(hidden.isEmpty()) { if (hidden.isEmpty()) archive = false }
-    androidx.activity.compose.BackHandler(archive && !searching) { archive = false }
+    val asking = store.rooms.filter { it.asks }
+    LaunchedEffect(hidden.isEmpty(), asking.isEmpty()) { if (archive && hidden.isEmpty() || folder == "asks" && asking.isEmpty()) folder = "" }
+    androidx.activity.compose.BackHandler(folder.isNotEmpty() && !searching) { folder = "" }
     // A search looks everywhere
-    val rooms = store.rooms.filter { if (q.isEmpty()) it.archived == archive else it.user.contains(q) || store.name(it.user).lowercase().contains(q) }
+    val rooms = store.rooms.filter { if (q.isEmpty()) (if (it.asks) "asks" else if (it.archived) "archive" else "") == folder else it.user.contains(q) || store.name(it.user).lowercase().contains(q) }
         .sortedWith(compareByDescending<OnlineRoom> { it.pinned }.thenByDescending { it.updated })
 
     // Words inside the messages
@@ -108,15 +111,9 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
                 Modifier.fillMaxSize().haze(haze, HazeStyle(tint = soft.paper.copy(alpha = 0.62f))).background(soft.paper),
                 contentPadding = PaddingValues(top = topInset() + 64.dp, bottom = 120.dp)
             ) {
-                if (q.isEmpty() && !archive && hidden.isNotEmpty()) item(key = "archive") {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(20.dp)).clickable { archive = true }.padding(horizontal = 24.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(26.dp)
-                    ) {
-                        Icon(Icons.Outlined.Archive, null, Modifier.size(24.dp), tint = soft.quiet)
-                        Text("Архив", Modifier.weight(1f), fontSize = 16.sp)
-                        Text("${hidden.sumOf { it.unread }.takeIf { it > 0 } ?: hidden.size}", color = soft.quiet, fontSize = 13.sp)
-                    }
+                if (q.isEmpty() && folder.isEmpty()) {
+                    if (asking.isNotEmpty()) item(key = "asks") { FolderRow("Запросы", Icons.Outlined.PersonAdd, asking.size) { folder = "asks" } }
+                    if (hidden.isNotEmpty()) item(key = "archive") { FolderRow("Архив", Icons.Outlined.Archive, hidden.sumOf { it.unread }.takeIf { it > 0 } ?: hidden.size) { folder = "archive" } }
                 }
                 items(rooms, key = { it.user }) { room ->
                     ChatRow(store, room, onOpen = { onOpen(room.user) }, onDelete = { deleting = room.user })
@@ -130,7 +127,7 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
                     items(people, key = { "person:" + it.username }) { person -> PersonRow(person) { onPerson(person.username) } }
                     if (found.isNotEmpty()) item(key = "messages") { SectionTitle("Сообщения") }
                     items(found, key = { (chat, msg) -> "message:$chat:${msg.id}" }) { (chat, msg) -> FoundRow(store, chat, msg, words) { store.jump = chat to msg.id; onOpen(chat) } }
-                } else if (store.rooms.none { it.user != ChatStore.SAVED }) {
+                } else if (folder.isEmpty() && store.rooms.none { it.user != ChatStore.SAVED }) {
                     item(key = "empty") {
                         Column(Modifier.fillMaxWidth().padding(top = 90.dp, start = 40.dp, end = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Playing("friend", 1, null, null, 132.dp)
@@ -164,8 +161,8 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
                     GlassButton("Закрыть поиск", onClick = { searching = false; query = "" }) { Turning("search", true, "Закрыть поиск", it, from = false) }
                 } else {
                     Row(Modifier.height(46.dp).glass(CircleShape).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (archive) Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Назад к чатам", Modifier.padding(end = 10.dp).size(22.dp).clickable { archive = false }, tint = soft.ink)
-                        Text(if (archive) "Архив" else "Чаты", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                        if (folder.isNotEmpty()) Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Назад к чатам", Modifier.padding(end = 10.dp).size(22.dp).clickable { folder = "" }, tint = soft.ink)
+                        Text(when (folder) { "archive" -> "Архив"; "asks" -> "Запросы"; else -> "Чаты" }, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                         if (store.auth.isAuthenticated.value && !store.relay.isConnected) {
                             CircularProgressIndicator(Modifier.padding(start = 10.dp).size(16.dp), strokeWidth = 2.dp, color = soft.quiet)
                         }
@@ -190,6 +187,19 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
             confirmButton = { TextButton(onClick = { store.deleteRoom(user); deleting = null }) { Text("Удалить", color = soft.danger) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Отмена") } }
         )
+    }
+}
+
+@Composable
+private fun FolderRow(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, count: Int, onClick: () -> Unit) {
+    val soft = LocalSoft.current
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(20.dp)).clickable(onClick = onClick).padding(horizontal = 24.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(26.dp)
+    ) {
+        Icon(icon, null, Modifier.size(24.dp), tint = soft.quiet)
+        Text(title, Modifier.weight(1f), fontSize = 16.sp)
+        Text("$count", color = soft.quiet, fontSize = 13.sp)
     }
 }
 

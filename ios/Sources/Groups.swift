@@ -83,6 +83,10 @@ extension MeshManager {
             if old.left == true && inside { addNote(chatId, "Ты снова в группе") } else if old.left != true && !inside { addNote(chatId, "Тебя убрали из группы") } else { note(from: old, to: rooms[i]) }
         } else {
             guard inside, own || admins.contains(from) else { return }
+            if !own, UserDefaults.standard.string(forKey: Pref.adds) == "chats", messagesByChat[Self.onlinePrefix + from]?.contains(where: \.isFromMe) != true {
+                goneGroups.insert(key)
+                return
+            }
             goneGroups.remove(key)
             var room = ChatRoom(id: chatId, title: title, avatar: "", isGroup: true, memberIds: Array(members), lastMessageText: "", lastMessageDate: Date(), supportsPhotos: true)
             room.admins = admins

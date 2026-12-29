@@ -189,6 +189,10 @@ final class ChatTests: XCTestCase {
         // Notes stay on the phone
         mesh.sendText("Код от домофона: спросить", in: MeshManager.savedId)
         if let got = back("file") { mesh.forward(got, to: MeshManager.savedId) }
+        // Photos sent together come back together
+        for _ in 0..<3 { mesh.sendPhoto(photo.jpegData(compressionQuality: 0.8)!, in: chat, ttl: .off, album: "album-1") }
+        try await wait("альбом назад") { mesh.messagesByChat[chat]?.filter { !$0.isFromMe && $0.album == "album-1" }.count == 3 }
+        try await shot(NavigationStack { ChatView(chatId: chat) }.environmentObject(mesh), "album")
         // Without the name of the author, and a message without a sound comes as any other
         if let got = back("sticker") { mesh.forward(got, to: chat, named: false) }
         XCTAssertNil(mesh.messagesByChat[chat]?.last?.forwardedFrom)
@@ -311,6 +315,13 @@ final class ChatTests: XCTestCase {
         try await Task.sleep(nanoseconds: 3_000_000_000)
         XCTAssertFalse(mesh.messagesByChat.values.joined().contains { !$0.isFromMe && $0.text == "/имя echobot3" })
         mesh.setBlocked(false, "echobot3")
+        // A stranger waits outside until let in
+        mesh.deleteRoom(chatId: "online_echobot3")
+        UserDefaults.standard.set("ask", forKey: Pref.strangers)
+        mesh.sendControl(Envelope(k: "text", x: "незнакомец"), to: "echobot3")
+        try await wait("запрос") { mesh.rooms.first { $0.id == "online_echobot3" }?.asks == true }
+        mesh.letIn("online_echobot3")
+        UserDefaults.standard.set("chats", forKey: Pref.strangers)
         XCTAssertFalse(mesh.isBlocked("echobot2") || mesh.isBlocked("echobot3"))
 
         // Clearing for both comes back from the bot and wipes what was written after it

@@ -56,7 +56,8 @@ data class OnlineMessage(
     val keep: Boolean = false, // others still need the file on the server
     val options: List<String> = emptyList(), // answers of a poll
     val votes: Map<String, Int> = emptyMap(),
-    val hush: Boolean = false // arrives without a sound
+    val hush: Boolean = false, // arrives without a sound
+    val album: String = "" // photos sent together have the same one
 ) {
     val ready: Boolean get() = info == null || readyAt > 0
     /** Files start the timer only when they are there */
@@ -75,7 +76,8 @@ data class OnlineRoom(
     val admins: List<String> = emptyList(),
     val left: Boolean = false,
     val pinnedId: String? = null,
-    val archived: Boolean = false
+    val archived: Boolean = false,
+    val asks: Boolean = false // a stranger who was not let in yet
 )
 
 /** Edits, reactions and read marks that still have to reach the server. With [chat] the text is made from the message "mid" of that chat when it is sent. */
@@ -395,7 +397,7 @@ class ChatStore(
         val root = try { JSONObject(file().readText()) } catch (_: Exception) { return ensureSaved() }
         root.optJSONArray("rooms")?.objects()?.forEach {
             rooms.add(OnlineRoom(it.optString("user"), it.optLong("updated"), it.optInt("unread"), it.optBoolean("pinned"), it.optString("draft"),
-                it.optString("title"), it.texts("members"), it.texts("admins"), it.optBoolean("left"), it.str("pinnedId"), it.optBoolean("archived")))
+                it.optString("title"), it.texts("members"), it.texts("admins"), it.optBoolean("left"), it.str("pinnedId"), it.optBoolean("archived"), it.optBoolean("asks")))
         }
         root.optJSONObject("messages")?.let { all -> all.keys().forEach { user -> messages[user] = all.getJSONArray(user).objects().map(::messageFrom) } }
         root.optJSONObject("people")?.let { all -> all.keys().forEach { people[it] = RemoteUser(all.getJSONObject(it)) } }
@@ -427,7 +429,7 @@ class ChatStore(
                 val root = JSONObject()
                 root.put("rooms", JSONArray(roomsNow.map {
                     JSONObject().put("user", it.user).put("updated", it.updated).put("unread", it.unread).put("pinned", it.pinned).put("draft", it.draft)
-                        .put("title", it.title).put("members", JSONArray(it.members)).put("admins", JSONArray(it.admins)).put("left", it.left).putOpt("pinnedId", it.pinnedId).put("archived", it.archived)
+                        .put("title", it.title).put("members", JSONArray(it.members)).put("admins", JSONArray(it.admins)).put("left", it.left).putOpt("pinnedId", it.pinnedId).put("archived", it.archived).put("asks", it.asks)
                 }))
                 root.put("messages", JSONObject().apply { messagesNow.forEach { (user, list) -> put(user, JSONArray(list.map(::messageJson))) } })
                 root.put("people", JSONObject().apply { peopleNow.forEach { (user, p) -> put(user, p.json) } })
@@ -453,7 +455,7 @@ class ChatStore(
         .putOpt("replyId", m.replyId).putOpt("replyText", m.replyText).putOpt("fwd", m.forwardedFrom)
         .put("reactions", JSONObject(m.reactions)).put("duration", m.duration).put("wave", JSONArray(m.wave))
         .putOpt("info", m.info?.json()).putOpt("preview", m.preview).put("sticker", m.sticker).put("readyAt", m.readyAt).put("lost", m.lost)
-        .put("sender", m.sender).put("keep", m.keep).put("options", JSONArray(m.options)).put("votes", JSONObject(m.votes)).put("hush", m.hush)
+        .put("sender", m.sender).put("keep", m.keep).put("options", JSONArray(m.options)).put("votes", JSONObject(m.votes)).put("hush", m.hush).put("album", m.album)
 
     private fun messageFrom(o: JSONObject) = OnlineMessage(
         id = o.getString("id"), mine = o.optBoolean("mine"), author = o.optString("author"), kind = o.optString("kind", "text"),
@@ -466,7 +468,7 @@ class ChatStore(
         wave = o.optJSONArray("wave")?.let { w -> List(w.length()) { w.optInt(it) } } ?: emptyList(),
         info = o.optJSONObject("info")?.let(MediaInfo::from), preview = o.str("preview"), sticker = o.optInt("sticker", -1),
         readyAt = o.optLong("readyAt"), lost = o.optBoolean("lost"), sender = o.optString("sender"), keep = o.optBoolean("keep"), options = o.texts("options"),
-        hush = o.optBoolean("hush"), votes = o.optJSONObject("votes")?.let { v -> v.keys().asSequence().associateWith { v.optInt(it) } } ?: emptyMap()
+        hush = o.optBoolean("hush"), album = o.optString("album"), votes = o.optJSONObject("votes")?.let { v -> v.keys().asSequence().associateWith { v.optInt(it) } } ?: emptyMap()
     )
 
     // People
@@ -583,7 +585,7 @@ class ChatStore(
             val there = room(new)
             val whole = (there ?: room.copy(user = new)).copy(
                 updated = maxOf(room.updated, there?.updated ?: 0), unread = room.unread + (there?.unread ?: 0), pinned = room.pinned || there?.pinned == true,
-                draft = there?.draft?.ifEmpty { null } ?: room.draft, pinnedId = there?.pinnedId ?: room.pinnedId
+                asks = room.asks && there?.asks != false, draft = there?.draft?.ifEmpty { null } ?: room.draft, pinnedId = there?.pinnedId ?: room.pinnedId
             )
             rooms.removeAll { it.user == old || it.user == new }
             rooms.add(whole)
@@ -633,8 +635,8 @@ class ChatStore(
         if (clean.isNotEmpty()) add(user, outgoing("text", clean, ttl, replyTo).copy(hush = hush))
     }
 
-    fun sendPhoto(user: String, jpeg: ByteArray, ttl: Int, replyTo: OnlineMessage? = null, caption: String = "", hush: Boolean = false) {
-        val msg = outgoing("photo", caption.ifBlank { "Фото" }, ttl, replyTo).copy(hush = hush)
+    fun sendPhoto(user: String, jpeg: ByteArray, ttl: Int, replyTo: OnlineMessage? = null, caption: String = "", hush: Boolean = false, album: String = "") {
+        val msg = outgoing("photo", caption.ifBlank { "Фото" }, ttl, replyTo).copy(hush = hush, album = album)
         storeMedia(msg.id, jpeg) { add(user, msg) }
     }
 
@@ -856,7 +858,7 @@ class ChatStore(
         }
         val msg = if (user == SAVED) new.copy(status = Status.READ, readyAt = new.time) else new
         messages[user] = messages[user].orEmpty() + msg
-        editRoom(user) { it.copy(updated = msg.time) }
+        editRoom(user) { it.copy(updated = msg.time, asks = it.asks && !msg.mine) } // an answer lets the person in
         save()
         if (msg.mine) transmit(user, msg.id)
     }
@@ -983,6 +985,7 @@ class ChatStore(
         if (m.ttl > 0) env.put("ttl", m.ttl)
         env.putOpt("r", m.replyId).putOpt("rt", m.replyText).putOpt("fwd", m.forwardedFrom)
         if (m.hush) env.put("q", 1)
+        if (m.album.isNotEmpty()) env.put("al", m.album)
         return env
     }
 
@@ -1082,6 +1085,7 @@ class ChatStore(
             if (old.left && inside) note(key, "Ты снова в группе") else if (!old.left && !inside) note(key, "Тебя убрали из группы") else noteChange(old, new)
         } else {
             if (!inside || !own && from !in admins) return
+            if (!own && Pref.adds == "chats" && messages[from].orEmpty().none { it.mine }) return setGone(key, true)
             setGone(key, false)
             rooms.add(OnlineRoom(key, System.currentTimeMillis(), title = title, members = members, admins = admins))
             note(key, if (own) "Группа создана" else "${name(from)} добавляет тебя в группу")
@@ -1261,6 +1265,7 @@ class ChatStore(
                 val known = kind == "call" || options.size >= 2 || kind == "text" || kind == "photo" || kind == "voice" || info != null || sticker in Sticker.all.indices || kind == "sticker" && env.optBoolean("own")
                 if (!group && room(key) == null) {
                     open(key)
+                    if (!own && Pref.strangers == "ask") editRoom(key) { it.copy(asks = true) }
                     main.post(::findRenamed)
                 }
                 val msg = OnlineMessage(
@@ -1274,7 +1279,7 @@ class ChatStore(
                         else -> if (known) title(kind, info, sticker) else env.str("x") ?: NEW_VERSION
                     },
                     time = System.currentTimeMillis(), status = if (own) Status.SENT else Status.DELIVERED, ttl = maxOf(0, env.optInt("ttl")),
-                    replyId = ref, replyText = env.str("rt"), forwardedFrom = env.str("fwd"), hush = env.optInt("q") == 1,
+                    replyId = ref, replyText = env.str("rt"), forwardedFrom = env.str("fwd"), hush = env.optInt("q") == 1, album = if (kind == "photo") (env.str("al") ?: "").take(40) else "",
                     duration = env.optDouble("dur", length),
                     wave = env.optJSONArray("w")?.let { w -> List(minOf(w.length(), 32)) { w.optInt(it).coerceIn(0, 100) } } ?: emptyList(),
                     info = info, preview = if (info != null) env.str("th") else null, sticker = if (sticker in Sticker.all.indices) sticker else -1
@@ -1292,6 +1297,7 @@ class ChatStore(
 
     private fun announce(key: String, group: Boolean, msg: OnlineMessage) {
         if (foreground && active == key) return sendRead(key, listOf(msg))
+        if (room(key)?.asks == true) return editRoom(key) { it.copy(unread = it.unread + 1) } // quietly
         editRoom(key) { it.copy(unread = it.unread + 1, archived = it.archived && isMuted(key)) }
         val calledMe = group && msg.kind == "text" && Regex("@" + Regex.escape(username) + "(?![a-z0-9_])").containsMatchIn(msg.text.lowercase())
         if (!isMuted(key) || calledMe) notify(key, if (group) "${if (msg.mine) msg.author else name(msg.sender)} в «${name(key)}»" else name(key), msg.text, msg.hush)
@@ -1299,6 +1305,7 @@ class ChatStore(
 
     /** In a group only the author learns that the message was read */
     private fun sendRead(key: String, list: List<OnlineMessage>) {
+        if (room(key)?.asks == true) return // a stranger does not learn that the message was seen
         if (!isGroup(key)) return control(key, JSONObject().put("k", "read").put("ids", JSONArray(list.map { it.id })))
         val inside = peers(key)
         list.groupBy { it.sender }.filterKeys { it in inside }.forEach { (author, own) ->
@@ -1385,6 +1392,11 @@ class ChatStore(
         Reacted.now(msg.id, "me", next)
         change(msg.id, user, null) { it.copy(reactions = merged(it.reactions, "me", next)) }
         control(user, JSONObject().put("k", "react").put("x", next).put("r", msg.id))
+    }
+
+    fun letIn(user: String) {
+        editRoom(user) { it.copy(asks = false) }
+        save()
     }
 
     /** An archived chat comes back with the next message, unless it is muted */

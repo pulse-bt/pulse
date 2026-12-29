@@ -37,6 +37,62 @@ class Voice(private val app: Context) {
     private val file = File(app.cacheDir, "voice.m4a")
     private var recorder: MediaRecorder? = null
     private var player: MediaPlayer? = null
+    private var source: File? = null
+
+    // At the ear the voice goes to the small speaker, as in a call
+    private var near = false
+    private val sensors = app.getSystemService(android.hardware.SensorManager::class.java)
+    private val power = app.getSystemService(android.os.PowerManager::class.java)
+    private var dark: android.os.PowerManager.WakeLock? = null
+    private val ear = object : android.hardware.SensorEventListener {
+        override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) = Unit
+        override fun onSensorChanged(event: android.hardware.SensorEvent) {
+            val now = event.values[0] < minOf(event.sensor.maximumRange, 5f)
+            if (now == near || playingId == null) return
+            near = now
+            again()
+        }
+    }
+
+    private fun listenEar(on: Boolean) {
+        sensors.unregisterListener(ear)
+        dark?.let { if (it.isHeld) it.release() }
+        dark = null
+        if (!on) { near = false; return }
+        val sensor = sensors.getDefaultSensor(android.hardware.Sensor.TYPE_PROXIMITY) ?: return
+        val outputs = app.getSystemService(android.media.AudioManager::class.java).getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)
+        if (Calls.busy || outputs.any { it.type in listOf(android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES, android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, android.media.AudioDeviceInfo.TYPE_USB_HEADSET) }) return
+        sensors.registerListener(ear, sensor, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
+        if (power.isWakeLockLevelSupported(android.os.PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) dark = power.newWakeLock(android.os.PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "pulse:voice").apply { acquire(1800_000L) }
+    }
+
+    private fun build(file: File) = MediaPlayer().apply {
+        setAudioAttributes(android.media.AudioAttributes.Builder().setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+            .setUsage(if (near) android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION else android.media.AudioAttributes.USAGE_MEDIA).build())
+        setDataSource(file.path)
+    }
+
+    /** The same place of the same message through the other speaker */
+    private fun again() {
+        val id = playingId ?: return
+        val file = source ?: return
+        val at = try { player?.currentPosition ?: 0 } catch (_: Exception) { 0 }
+        player?.release()
+        player = null
+        try { player = begin(id, build(file), at) } catch (_: Exception) { stopPlaying() }
+    }
+
+    private fun begin(id: String, made: MediaPlayer, at: Int): MediaPlayer {
+        made.setOnCompletionListener {
+            stopPlaying()
+            next?.invoke(id)?.let { (more, sound) -> toggle(more, sound) }
+        }
+        made.prepare()
+        if (at > 0) made.seekTo(at)
+        made.start()
+        if (speed != 1f) made.playbackParams = made.playbackParams.setSpeed(speed)
+        return made
+    }
     private var startedAt = 0L
     private val levels = mutableListOf<Int>()
 
@@ -144,20 +200,13 @@ class Voice(private val app: Context) {
         val same = playingId == id
         stopPlaying()
         if (same) return
-        val next = MediaPlayer()
         try {
-            next.setDataSource(source.path)
-            next.setOnCompletionListener {
-                stopPlaying()
-                this.next?.invoke(id)?.let { (more, sound) -> toggle(more, sound) }
-            }
-            next.prepare()
-            next.start()
-            if (speed != 1f) next.playbackParams = next.playbackParams.setSpeed(speed)
-            player = next
+            this.source = source
+            player = begin(id, build(source), 0)
             playingId = id
+            listenEar(true)
         } catch (_: Exception) {
-            next.release()
+            stopPlaying()
         }
     }
 
@@ -167,6 +216,7 @@ class Voice(private val app: Context) {
     }
 
     fun stopPlaying() {
+        listenEar(false)
         player?.release()
         player = null
         playingId = null

@@ -304,6 +304,12 @@ final class MeshManager: NSObject, ObservableObject {
 
     // MARK: - Rooms
 
+    func letIn(_ chatId: String) {
+        guard let i = rooms.firstIndex(where: { $0.id == chatId }) else { return }
+        rooms[i].asks = nil
+        saveHistory()
+    }
+
     /// Also on the phone of the other person
     func clearForBoth(chatId: String) {
         clearChat(chatId: chatId)
@@ -410,10 +416,11 @@ final class MeshManager: NSObject, ObservableObject {
         return resized?.jpegData(compressionQuality: quality) ?? data
     }
 
-    func sendPhoto(_ imageData: Data, in chatId: String, ttl: TTLOption? = nil, replyTo: ChatMessage? = nil, caption: String = "", hush: Bool = false) {
+    func sendPhoto(_ imageData: Data, in chatId: String, ttl: TTLOption? = nil, replyTo: ChatMessage? = nil, caption: String = "", hush: Bool = false, album: String? = nil) {
         let compressed = compressImage(imageData)
         var msg = onlineMessage(chatId, text: caption.isEmpty ? "Фото" : caption, image: compressed, ttl: ttl)
         msg.hush = hush ? true : nil
+        msg.album = album
         msg.replyToId = replyTo?.id
         msg.replyText = replyTo.map { String(Marks.plain($0.text).prefix(120)) }
         appendMessage(msg)
@@ -426,6 +433,7 @@ final class MeshManager: NSObject, ObservableObject {
     }
 
     func appendMessage(_ msg: ChatMessage) {
+        if msg.isFromMe, let i = rooms.firstIndex(where: { $0.id == msg.chatId }), rooms[i].asks == true { rooms[i].asks = nil } // an answer lets the person in
         var list = messagesByChat[msg.chatId] ?? []
         if !list.contains(where: { $0.id == msg.id }) {
             list.append(msg)

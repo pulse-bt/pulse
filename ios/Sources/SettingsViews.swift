@@ -7,10 +7,11 @@ enum Pref {
     static let letters = "pulse_letters", preview = "pulse_note_text"
     static let tap = "pulse_tap", loads = "pulse_loads", lockAfter = "pulse_lock_after"
     static let unseen = "pulse_hide_seen", cover = "pulse_cover", dense = "pulse_dense", corners = "pulse_corners"
+    static let strangers = "pulse_strangers", adds = "pulse_adds"
 
     static func register() {
         // Waiting for calls in the background costs battery, so only the person can switch it on
-        UserDefaults.standard.register(defaults: [calls: true, background: false, lowBattery: true, hideIP: false, who: "chats", calm: false, lock: false, letters: "16", preview: true, tap: "❤️", loads: "always", lockAfter: "0", corners: "20"])
+        UserDefaults.standard.register(defaults: [calls: true, background: false, lowBattery: true, hideIP: false, who: "chats", calm: false, lock: false, letters: "16", preview: true, tap: "❤️", loads: "always", lockAfter: "0", corners: "20", strangers: "chats", adds: "all"])
         monitor.start(queue: .global(qos: .utility))
     }
     private static let monitor = NWPathMonitor()
@@ -41,6 +42,8 @@ struct SettingsView: View {
     @AppStorage("pulse_theme") private var theme = "system"
     @AppStorage(Pref.letters) private var letters = "16"
     @AppStorage(Pref.preview) private var preview = true
+    @AppStorage(Pref.strangers) private var strangers = "chats"
+    @AppStorage(Pref.adds) private var adds = "all"
     @AppStorage(Pref.unseen) private var unseen = false
     @AppStorage(Pref.cover) private var cover = false
     @AppStorage(Pref.dense) private var dense = false
@@ -98,6 +101,8 @@ struct SettingsView: View {
                     if lock { ChoiceRow("Блокировать", "lock", $lockAfter, [("0", "Сразу"), ("1", "Через минуту"), ("5", "Через 5 минут"), ("60", "Через час")]) }
                     SwitchRow("Скрывать чаты", "rectangle.on.rectangle.slash", $cover, "В списке открытых приложений")
                     if auth.isAuthenticated {
+                        ChoiceRow("Незнакомые", "person.badge.plus", $strangers, [("chats", "Сразу в чаты"), ("ask", "В запросы")])
+                        ChoiceRow("Добавлять в группы", "person.3", $adds, [("all", "Все"), ("chats", "Мои чаты")])
                         SwitchRow("Скрывать время входа", "clock", Binding(get: { unseen }, set: { mesh.hideSeen($0) }), "Все увидят «был(а) недавно»")
                         NavigationLink { DevicesView() } label: { LinkRow("Устройства", "laptopcomputer.and.iphone", mesh.deviceCount > 1 ? "\(mesh.deviceCount)" : nil) }
                         NavigationLink { BlockedView() } label: { LinkRow("Заблокированные", "hand.raised") }

@@ -320,19 +320,24 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                     } }
                     itemsIndexed(shown, key = { _, m -> m.id }) { i, msg ->
                         val older = shown.getOrNull(i + 1)
+                        // An album is drawn by its first photo, the others take no place
+                        fun together(a: OnlineMessage?, b: OnlineMessage) = a != null && a.album.isNotEmpty() && a.album == b.album && a.mine == b.mine && a.sender == b.sender
+                        if (together(older, msg)) return@itemsIndexed Spacer(Modifier.height(0.dp))
+                        val album = if (msg.album.isEmpty()) listOf(msg) else (i downTo 0).asSequence().map { shown[it] }.takeWhile { together(it, msg) }.toList()
+                        val ids = album.map { it.id }.toSet()
                         val newDay = older == null || !When.sameDay(older.time, msg.time)
                         Column(Modifier.fillMaxWidth()) {
                             if (newDay) {
                                 Text(When.day(msg.time), Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp).background(if (wall.kind == "photo") soft.paper.copy(alpha = 0.8f) else Color.Transparent, CircleShape).padding(horizontal = 12.dp, vertical = 6.dp), color = soft.quiet, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             }
-                            if (msg.id == firstNew) Text("Новые сообщения", Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp).background(soft.card, CircleShape).padding(horizontal = 12.dp, vertical = 6.dp), color = tone.text(), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            if (firstNew in ids) Text("Новые сообщения", Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp).background(soft.card, CircleShape).padding(horizontal = 12.dp, vertical = 6.dp), color = tone.text(), fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             Spacer(Modifier.height(if (!newDay && !sameAuthor(older, msg)) 10.dp else 3.dp))
                             if (msg.kind == "note") {
                                 NoteRow(msg) { store.delete(user, msg, false) }
                                 return@Column
                             }
                             // In a group the face stands by the last message of a row from one person
-                            val newer = shown.getOrNull(i - 1)
+                            val newer = shown.getOrNull(i - album.size)
                             val last = !sameAuthor(newer, msg) || !When.sameDay(newer!!.time, msg.time)
                             Box { Row(if (msg.id in chosen) Modifier.background(tone.wash, RoundedCornerShape(20.dp)) else Modifier, verticalAlignment = Alignment.Bottom) {
                                 if (group != null && !msg.mine) Box(Modifier.padding(end = 8.dp).width(34.dp)) {
@@ -345,9 +350,9 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                                         store, voice, user, msg, tone,
                                         onReply = { replyTo = msg; editing = null; focus.requestFocus() },
                                         onEdit = { editing = msg; replyTo = null; text = msg.text; focus.requestFocus() },
-                                        onForward = { forwarding = listOf(msg) },
-                                        onDelete = { deleting = listOf(msg) }, onSelect = { selecting = msg }, onChoose = { chosen = setOf(msg.id) },
-                                        onPhoto = { photo = msg },
+                                        onForward = { forwarding = album },
+                                        onDelete = { deleting = album }, onSelect = { selecting = msg }, onChoose = { chosen = ids },
+                                        onPhoto = { photo = it }, album = album,
                                         onCall = call, onUser = { if (it != store.username) onPerson(it) }, group = group != null && !(sameAuthor(older, msg) && !newDay),
                                         onOpen = {
                                             if (!store.isHere(msg)) store.download(user, msg.id)
@@ -362,7 +367,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                                 }
                             }
                                 // While messages are being chosen a tap only chooses
-                                if (chosen.isNotEmpty()) Box(Modifier.matchParentSize().semantics { selected = msg.id in chosen }.clickable(onClickLabel = if (msg.id in chosen) "Снять выбор" else "Выбрать") { chosen = if (msg.id in chosen) chosen - msg.id else chosen + msg.id })
+                                if (chosen.isNotEmpty()) Box(Modifier.matchParentSize().semantics { selected = msg.id in chosen }.clickable(onClickLabel = if (msg.id in chosen) "Снять выбор" else "Выбрать") { chosen = if (msg.id in chosen) chosen - ids else chosen + ids })
                             }
                         }
                     }
@@ -488,7 +493,13 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                         Text("Готовим к отправке…", fontSize = 13.sp)
                     }
                 }
-                if (store.isBlocked(user)) Column(
+                if (store.room(user)?.asks == true && !store.isBlocked(user)) Column(
+                    Modifier.fillMaxWidth().glass(RoundedCornerShape(24.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("Пока не примешь, человек не узнает, что ты это видишь", color = soft.quiet, fontSize = 15.sp, textAlign = TextAlign.Center)
+                    BigButton("Принять") { store.letIn(user) }
+                    BigButton("Заблокировать", soft = true, danger = true) { store.setBlocked(user, true); onBack() }
+                } else if (store.isBlocked(user)) Column(
                     Modifier.fillMaxWidth().glass(RoundedCornerShape(24.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text("Контакт заблокирован", color = soft.quiet, fontSize = 15.sp)
@@ -527,7 +538,8 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                             val old = editing
                             if (old != null) store.edit(user, old, body)
                             else if (photos.isNotEmpty()) {
-                                photos.forEachIndexed { i, jpeg -> store.sendPhoto(user, jpeg, ttl.seconds, if (i == 0) replyTo else null, if (i == 0) body.trim() else "", hush) }
+                                val album = if (photos.size > 1) java.util.UUID.randomUUID().toString() else ""
+                                photos.forEachIndexed { i, jpeg -> store.sendPhoto(user, jpeg, ttl.seconds, if (i == 0) replyTo else null, if (i == 0) body.trim() else "", hush, album) }
                                 photos = emptyList()
                             } else store.sendText(user, body, ttl.seconds, replyTo, hush)
                             editing = null
@@ -947,7 +959,7 @@ private fun sameAuthor(a: OnlineMessage?, b: OnlineMessage) = a != null && a.kin
 @Composable
 private fun Bubble(
     store: ChatStore, voice: Voice, user: String, msg: OnlineMessage, tone: Tone,
-    onReply: () -> Unit, onEdit: () -> Unit, onForward: () -> Unit, onDelete: () -> Unit, onSelect: () -> Unit, onChoose: () -> Unit, onPhoto: () -> Unit, onOpen: () -> Unit, onQuote: (String) -> Unit,
+    onReply: () -> Unit, onEdit: () -> Unit, onForward: () -> Unit, onDelete: () -> Unit, onSelect: () -> Unit, onChoose: () -> Unit, onPhoto: (OnlineMessage) -> Unit, album: List<OnlineMessage>, onOpen: () -> Unit, onQuote: (String) -> Unit,
     onCall: () -> Unit, onUser: (String) -> Unit, group: Boolean
 ) {
     val soft = LocalSoft.current
@@ -993,7 +1005,7 @@ private fun Bubble(
                     Modifier.widthIn(max = 300.dp).dusts(msg.id).clip(RoundedCornerShape(if (bare) 4.dp else Pref.corners.toInt().dp)).background(if (bare) Color.Transparent else if (msg.mine) tone.fill else soft.card)
                         .combinedClickable(onClick = {
                             when (msg.kind) {
-                                "photo" -> onPhoto()
+                                "photo" -> onPhoto(msg)
                                 "video", "file" -> onOpen()
                                 "call" -> onCall()
                                 "circle" -> if (store.isHere(msg)) { voice.stopPlaying(); watching = !watching } else store.download(user, msg.id)
@@ -1015,7 +1027,25 @@ private fun Bubble(
                         )
                     }
                     when (msg.kind) {
-                        "photo" -> {
+                        "photo" -> if (album.size > 1) {
+                            Column(Modifier.width(250.dp).clip(RoundedCornerShape(16.dp)), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                // An odd one is wide and comes first
+                                val odd = album.size % 2
+                                (album.take(odd).chunked(1) + album.drop(odd).chunked(2)).forEach { row ->
+                                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        row.forEach { one ->
+                                            val picture = rememberPhoto(store.mediaFile(one.id))
+                                            Box(Modifier.weight(1f).height(if (row.size == 1) 160.dp else 123.dp).onGloballyPositioned { Dust.place("photo-" + one.id, it) }.background(soft.ink.copy(alpha = 0.08f))
+                                                .combinedClickable(onClickLabel = "Открыть фото", onLongClick = { menu = true }, onLongClickLabel = "Действия с сообщением") { onPhoto(one) }) {
+                                                if (picture != null) Image(picture, "Фото", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            msg.caption?.let { LinkText(it, main, 16.sp, 21.sp, Modifier.widthIn(max = 250.dp), onUser) }
+                            Footer(album.minBy { it.status }, quiet, Modifier.align(Alignment.End))
+                        } else {
                             val picture = rememberPhoto(store.mediaFile(msg.id))
                             val ratio = picture?.let { it.width.toFloat() / it.height } ?: 1f
                             Box(Modifier.onGloballyPositioned { Dust.place("photo-" + msg.id, it) }.width(250.dp).height((250 / ratio).coerceIn(120f, 320f).dp).clip(RoundedCornerShape(16.dp)).background(soft.ink.copy(alpha = 0.08f))) {
