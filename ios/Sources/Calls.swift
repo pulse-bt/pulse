@@ -15,6 +15,14 @@ struct CallSignal: Codable {
     var on: Bool? = nil
     var why: String? = nil   // end: busy, off, declined
     var at: Double? = nil    // offer: when it was made, seconds
+    // A call of a group, see GroupCalls.swift
+    var g: String? = nil     // the group, without "#"
+    var to: String? = nil    // the device this is meant for
+    var p: String? = nil     // the attempt to connect
+    var cam: Bool? = nil
+    var mute: Bool? = nil
+    var ring: Bool? = nil
+    var since: Double? = nil
 }
 
 /// Keeps Pulse running in the background, only when the person switched it on in the settings.
@@ -38,7 +46,7 @@ final class CallKeeper {
 
     private var wanted: Bool {
         guard Pref.on(Pref.calls), Pref.on(Pref.background), KeychainHelper.load(key: "pulse_jwt") != nil,
-              UIApplication.shared.applicationState != .active, CallCenter.shared.stage == .idle else { return false }
+              UIApplication.shared.applicationState != .active, CallCenter.shared.stage == .idle, !GroupCall.shared.isBusy else { return false }
         let device = UIDevice.current
         let low = device.batteryState == .unplugged && device.batteryLevel >= 0 && device.batteryLevel < 0.2
         return !(Pref.on(Pref.lowBattery) && low)
@@ -49,7 +57,7 @@ final class CallKeeper {
             if player != nil {
                 player?.stop()
                 player = nil
-                if CallCenter.shared.stage == .idle { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+                if CallCenter.shared.stage == .idle, !GroupCall.shared.isBusy { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
             }
             return
         }
@@ -114,7 +122,7 @@ final class CallCenter: NSObject, ObservableObject {
     private var timeout: DispatchWorkItem?
     private var tone: AVAudioPlayer?
 
-    private static let factory: RTCPeerConnectionFactory = {
+    static let factory: RTCPeerConnectionFactory = {
         RTCInitializeSSL()
         return RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(), decoderFactory: RTCDefaultVideoDecoderFactory())
     }()
@@ -126,11 +134,11 @@ final class CallCenter: NSObject, ObservableObject {
     private var front = true
 
     #if targetEnvironment(simulator)
-    private let usesCallKit = false
+    let usesCallKit = false
     #else
-    private let usesCallKit = true
+    let usesCallKit = true
     #endif
-    private lazy var provider: CXProvider = {
+    private(set) lazy var provider: CXProvider = {
         let config = CXProviderConfiguration()
         config.supportsVideo = true
         config.maximumCallsPerCallGroup = 1
@@ -141,7 +149,7 @@ final class CallCenter: NSObject, ObservableObject {
         provider.setDelegate(self, queue: .main)
         return provider
     }()
-    private let controller = CXCallController()
+    let controller = CXCallController()
     private var uuid = UUID()
 
     var isBusy: Bool { if case .ended = stage { return false } else { return stage != .idle } }
@@ -158,6 +166,7 @@ final class CallCenter: NSObject, ObservableObject {
 
     func start(_ user: String) {
         guard !isBusy, let mesh = mesh else { return }
+        guard !GroupCall.shared.isBusy else { return mesh.notice = "Сначала заверши текущий звонок" }
         guard !mesh.isBlocked(user) else { return mesh.notice = "Контакт заблокирован. Сначала разблокируй" }
         guard mesh.onlineRelay.isConnected else { return mesh.notice = "Нет связи с сервером" }
         if (mesh.profiles[user]?.proto ?? 0) < 3 { return mesh.notice = "У собеседника старая версия Pulse, она не умеет звонить" }
@@ -206,7 +215,7 @@ final class CallCenter: NSObject, ObservableObject {
         CallKeeper.shared.update()
     }
 
-    private func askMicrophone(_ then: @escaping () -> Void) {
+    func askMicrophone(_ then: @escaping () -> Void) {
         AVAudioSession.sharedInstance().requestRecordPermission { ok in
             DispatchQueue.main.async { if ok { then() } else { self.mesh?.notice = "Разреши Pulse доступ к микрофону в настройках iPhone" } }
         }
@@ -222,7 +231,7 @@ final class CallCenter: NSObject, ObservableObject {
 
     // MARK: Signals
 
-    private func send(_ signal: CallSignal, to user: String? = nil, call: String? = nil) {
+    func send(_ signal: CallSignal, to user: String? = nil, call: String? = nil) {
         guard let mesh = mesh, let json = try? JSONEncoder().encode(signal) else { return }
         let user = user ?? self.user, call = call ?? self.call
         mesh.withPeer(user) { ready in
@@ -248,6 +257,7 @@ final class CallCenter: NSObject, ObservableObject {
     }
 
     private func handle(_ signal: CallSignal, _ from: String, _ call: String) {
+        if signal.g != nil { return GroupCall.shared.handle(signal, from) }
         if signal.t == "offer" { return incoming(signal, from, call) }
         guard call == self.call, from == user, isBusy else { return }
         switch signal.t {
@@ -288,6 +298,7 @@ final class CallCenter: NSObject, ObservableObject {
         let who = UserDefaults.standard.string(forKey: Pref.who) ?? "chats"
         let known = (mesh.messagesByChat[MeshManager.onlinePrefix + from] ?? []).contains { $0.isFromMe }
         guard Pref.on(Pref.calls), who == "all" || who == "chats" && known else { return refuse("off") }
+        if GroupCall.shared.isBusy { return refuse("busy") }
         if isBusy {
             // Both pressed "call" at once: the smaller id wins on both phones
             guard outgoing, from == user, peerDevice == nil, call < self.call else { return refuse("busy") }
@@ -384,31 +395,36 @@ final class CallCenter: NSObject, ObservableObject {
     private func connect(_ then: @escaping (RTCPeerConnection) -> Void) {
         let id = call
         Task { @MainActor in
-            let answer = await API.call("GET", "/api/turn")
+            let config = await Self.configuration()
             guard id == call, isBusy, pc == nil else { return }
-            let servers = (answer.dict["servers"] as? [[String: Any]] ?? []).compactMap { item -> RTCIceServer? in
-                guard let urls = item["urls"] as? [String] else { return nil }
-                return RTCIceServer(urlStrings: urls, username: item["username"] as? String, credential: item["credential"] as? String)
-            }
-            // WebRTC cannot use our proxy, so with a proxy the other side at least never sees this address
-            let relayOnly = Pref.on(Pref.hideIP) || Net.shared.active != nil
-            if relayOnly, !servers.contains(where: { $0.username != nil }) {
-                return finish("Скрыть IP сейчас нельзя: сервер для звонков не отвечает")
-            }
-            let config = RTCConfiguration()
-            config.iceServers = servers
-            config.sdpSemantics = .unifiedPlan
-            config.iceTransportPolicy = relayOnly ? .relay : .all
-            config.continualGatheringPolicy = .gatherContinually
-            // After a weak moment catch up instead of staying seconds behind
-            config.audioJitterBufferMaxPackets = 50
-            config.audioJitterBufferFastAccelerate = true
+            guard let config = config else { return finish("Скрыть IP сейчас нельзя: сервер для звонков не отвечает") }
             guard let fresh = Self.factory.peerConnection(with: config, constraints: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil), delegate: self) else {
                 return finish("Не удалось соединиться")
             }
             pc = fresh
             then(fresh)
         }
+    }
+
+    /// Nothing when the address has to stay hidden and our relay does not answer
+    @MainActor static func configuration() async -> RTCConfiguration? {
+        let answer = await API.call("GET", "/api/turn")
+        let servers = (answer.dict["servers"] as? [[String: Any]] ?? []).compactMap { item -> RTCIceServer? in
+            guard let urls = item["urls"] as? [String] else { return nil }
+            return RTCIceServer(urlStrings: urls, username: item["username"] as? String, credential: item["credential"] as? String)
+        }
+        // WebRTC cannot use our proxy, so with a proxy the other side at least never sees this address
+        let relayOnly = Pref.on(Pref.hideIP) || Net.shared.active != nil
+        if relayOnly, !servers.contains(where: { $0.username != nil }) { return nil }
+        let config = RTCConfiguration()
+        config.iceServers = servers
+        config.sdpSemantics = .unifiedPlan
+        config.iceTransportPolicy = relayOnly ? .relay : .all
+        config.continualGatheringPolicy = .gatherContinually
+        // After a weak moment catch up instead of staying seconds behind
+        config.audioJitterBufferMaxPackets = 50
+        config.audioJitterBufferFastAccelerate = true
+        return config
     }
 
     private func addTracks() {
@@ -437,7 +453,7 @@ final class CallCenter: NSObject, ObservableObject {
     }
 
     func toggleLoud() { setLoud(!isLoud) }
-    private func setLoud(_ on: Bool) {
+    func setLoud(_ on: Bool) {
         isLoud = on
         let session = RTCAudioSession.sharedInstance()
         session.lockForConfiguration()
@@ -485,22 +501,24 @@ final class CallCenter: NSObject, ObservableObject {
     }
 
     private func startCamera() -> Bool {
-        let devices = RTCCameraVideoCapturer.captureDevices()
-        guard let camera = devices.first(where: { $0.position == (front ? .front : .back) }) ?? devices.first else { return false }
-        let formats = RTCCameraVideoCapturer.supportedFormats(for: camera)
-        guard let format = formats.min(by: { Self.distance($0) < Self.distance($1) }) else { return false }
-        let fps = min(30, format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 30)
-        capturer?.startCapture(with: camera, format: format, fps: Int(fps))
+        guard let (camera, format, fps) = Self.camera(front: front, width: 1280, height: 720) else { return false }
+        capturer?.startCapture(with: camera, format: format, fps: fps)
         return true
     }
-    private static func distance(_ format: AVCaptureDevice.Format) -> Int32 {
-        let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-        return abs(size.width - 1280) + abs(size.height - 720)
+    static func camera(front: Bool, width: Int32, height: Int32) -> (AVCaptureDevice, AVCaptureDevice.Format, Int)? {
+        func distance(_ format: AVCaptureDevice.Format) -> Int32 {
+            let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return abs(size.width - width) + abs(size.height - height)
+        }
+        let devices = RTCCameraVideoCapturer.captureDevices()
+        guard let camera = devices.first(where: { $0.position == (front ? .front : .back) }) ?? devices.first,
+              let format = RTCCameraVideoCapturer.supportedFormats(for: camera).min(by: { distance($0) < distance($1) }) else { return nil }
+        return (camera, format, Int(min(30, format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 30)))
     }
 
     // MARK: Sound
 
-    private func activateAudio() {
+    func activateAudio() {
         let session = RTCAudioSession.sharedInstance()
         session.lockForConfiguration()
         try? session.setCategory(AVAudioSession.Category.playAndRecord, mode: .voiceChat, options: [.allowBluetooth])
@@ -567,8 +585,12 @@ final class CallCenter: NSObject, ObservableObject {
 }
 
 extension CallCenter: CXProviderDelegate {
-    func providerDidReset(_ provider: CXProvider) { finish("Звонок завершён") }
+    func providerDidReset(_ provider: CXProvider) { finish("Звонок завершён"); GroupCall.shared.end() }
     func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
+        if GroupCall.shared.isBusy, action.callUUID == GroupCall.shared.uuid {
+            provider.reportOutgoingCall(with: action.callUUID, connectedAt: Date())
+            return action.fulfill()
+        }
         guard action.callUUID == uuid else { return action.fail() }
         let update = CXCallUpdate()
         update.localizedCallerName = name
@@ -577,16 +599,17 @@ extension CallCenter: CXProviderDelegate {
         action.fulfill()
     }
     func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
+        if GroupCall.shared.isBusy, action.callUUID == GroupCall.shared.uuid { GroupCall.shared.accept(); return action.fulfill() }
         guard action.callUUID == uuid else { return action.fail() }
         accept()
         action.fulfill()
     }
     func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
-        if action.callUUID == uuid { finish("Звонок завершён") }
+        if GroupCall.shared.isBusy, action.callUUID == GroupCall.shared.uuid { GroupCall.shared.end() } else if action.callUUID == uuid { finish("Звонок завершён") }
         action.fulfill()
     }
     func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
-        setMuted(action.isMuted)
+        if GroupCall.shared.isOn { GroupCall.shared.setMuted(action.isMuted) } else { setMuted(action.isMuted) }
         action.fulfill()
     }
     func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
@@ -811,14 +834,16 @@ struct MainView: View {
 
 struct CallBar: View {
     @ObservedObject var call = CallCenter.shared
+    @ObservedObject private var group = GroupCall.shared
     var body: some View {
-        if call.isBusy, call.minimised {
-            Button { withAnimation(.snappy) { call.minimised = false } } label: {
+        let many = group.isOn && group.minimised
+        if many || call.isBusy && call.minimised {
+            Button { withAnimation(.snappy) { if many { group.minimised = false } else { call.minimised = false } } } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: call.isMuted ? "mic.slash.fill" : "phone.fill")
+                    Image(systemName: (many ? group.isMuted : call.isMuted) ? "mic.slash.fill" : "phone.fill")
                     Text("Вернуться к звонку")
                     Spacer()
-                    if let since = call.since { CallTimer(since: since).fontWeight(.semibold) }
+                    if let since = many ? group.since : call.since { CallTimer(since: since).fontWeight(.semibold) }
                 }
                 .foregroundColor(.white).padding(.horizontal, 18).frame(height: 46).background(Color(UIColor(hex: 0x2F7D50)), in: Capsule())
             }

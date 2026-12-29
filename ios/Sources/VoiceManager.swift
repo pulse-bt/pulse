@@ -34,7 +34,7 @@ final class VoiceAndNotifyManager: NSObject, ObservableObject, AVAudioPlayerDele
 
     /// At the ear the voice goes to the small speaker, as in a call
     private func earChanged() {
-        guard let player = player, playingMessageId != nil, !CallCenter.shared.isBusy else { return }
+        guard let player = player, playingMessageId != nil, !CallCenter.shared.isBusy, !GroupCall.shared.isBusy else { return }
         let session = AVAudioSession.sharedInstance()
         let near = UIDevice.current.proximityState
         if near, session.currentRoute.outputs.contains(where: { $0.portType != .builtInSpeaker }) { return } // headphones

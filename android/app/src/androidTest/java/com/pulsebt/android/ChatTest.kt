@@ -371,6 +371,135 @@ class ChatTest {
         phone("hang")
         wait("бот положил трубку", 20) { Calls.stage == Calls.Stage.IDLE }
 
+        // A call of the whole group. The bot comes with several devices: half of them make the offer, half wait for ours
+        val gid = trip.drop(1)
+        fun crowd(path: String = "state") = phone("group/$path")
+        fun sitting() = GroupCalls.running[trip].orEmpty()
+        fun together(n: Int) = GroupCalls.on && GroupCalls.seats.size == n && GroupCalls.seats.all { it.live }
+        // Recorded signals and groups that are not mine do nothing
+        crowd("old/$gid/androiduser")
+        crowd("alien/$gid/androiduser")
+        Thread.sleep(3_000)
+        assertTrue("Старый или чужой сигнал сработал", main { GroupCalls.stage == GroupCalls.Stage.IDLE && GroupCalls.running.isEmpty() })
+        // I begin, nobody is there yet
+        show(trip)
+        Thread.sleep(2_500)
+        tap("Позвонить всем")
+        wait("мой звонок", 10) { GroupCalls.on }
+        Thread.sleep(3_000)
+        shot("group-call-alone")
+        assertTrue("Сигнал не ушёл или без вызова", crowd().let { it.getInt("here") > 0 && it.getInt("ring") > 0 })
+        // While I sit there, a call of two is refused and does not disturb
+        phone("call/androiduser")
+        Thread.sleep(4_000)
+        assertTrue("Обычный звонок влез в групповой", main { !Calls.busy && GroupCalls.on })
+        assertEquals("end", phone("").getString("last"))
+        // Two come
+        crowd("join/$gid/androiduser/2")
+        wait("втроём", 45) { together(2) }
+        Thread.sleep(3_000)
+        shot("group-call-three")
+        crowd().let { assertTrue("Кто-то не слышит: $it", it.getJSONArray("each").let { all -> (0 until all.length()).all { i -> all.getInt(i) > 50 } } && it.getString("wrong") == "") }
+        wait("видно, кто говорит", 15) { GroupCalls.seats.any { it.id in GroupCalls.speaking } }
+        crowd("quiet")
+        wait("тихо", 15) { GroupCalls.seats.none { it.id in GroupCalls.speaking } }
+        tap("Выключить микрофон")
+        Thread.sleep(1_500)
+        assertTrue(crowd().getBoolean("mute"))
+        tap("Включить микрофон")
+        // My camera and theirs
+        tap("Камера")
+        wait("камера в группе", 20) { GroupCalls.cameraOn }
+        Thread.sleep(5_000)
+        crowd().let { assertTrue("Видео не доходит: $it", it.getInt("frames") > 5 && it.getBoolean("camera")) }
+        crowd("film")
+        wait("видео всех", 60) { together(2) && GroupCalls.seats.all { it.camera && it.video != null } }
+        Thread.sleep(3_000)
+        shot("group-call-video")
+        // The connections break and come back by themselves
+        crowd("break")
+        wait("обрыв замечен", 45) { GroupCalls.seats.any { !it.live } }
+        shot("group-call-broken")
+        wait("связь вернулась", 90) { together(2) }
+        assertEquals(2, crowd().getInt("live"))
+        // One leaves
+        crowd("one")
+        wait("один вышел", 10) { together(1) }
+        // Aside and back
+        tap("Свернуть звонок")
+        Thread.sleep(1_000)
+        shot("group-call-bar")
+        assertTrue(screen.findObject(By.text("Вернуться к звонку")) != null)
+        screen.findObject(By.text("Вернуться к звонку")).click()
+        // The other phone dies without a word
+        crowd("vanish")
+        wait("пропавший убран", 100) { GroupCalls.on && GroupCalls.seats.isEmpty() }
+        tap("Выйти из звонка")
+        wait("вышли", 10) { !GroupCalls.busy }
+        assertTrue(crowd().getInt("bye") > 0)
+        // Coming and going many times leaves nothing behind
+        crowd("join/$gid/androiduser/2")
+        wait("плашка", 10) { sitting().size == 2 }
+        Thread.sleep(1_000)
+        shot("group-call-join")
+        repeat(4) { round ->
+            main { GroupCalls.join(trip) }
+            if (round % 2 == 0) wait("вход $round", 45) { together(2) } else Thread.sleep(700)
+            main { GroupCalls.leave() }
+            Thread.sleep(500)
+        }
+        assertTrue(main { !GroupCalls.busy && sitting().size == 2 })
+        crowd("hang")
+        wait("звонок кончился", 10) { sitting().isEmpty() }
+        // Eight people with pictures
+        crowd("join/$gid/androiduser/7")
+        wait("семеро", 10) { sitting().size == 7 }
+        crowd("film")
+        main { GroupCalls.join(trip) }
+        wait("восемь человек", 90) { together(7) }
+        tap("Камера")
+        Thread.sleep(15_000)
+        crowd().let { assertTrue("Восемь: $it", it.getInt("live") == 7 && it.getInt("frames") > 20 && it.getString("wrong") == "") }
+        assertTrue("Кто-то отвалился", main { together(7) })
+        shot("group-call-eight")
+        android.util.Log.i("TestRunner", "eight: ${crowd()} memory ${android.os.Debug.getNativeHeapAllocatedSize() / 1048576} MB")
+        crowd("hang")
+        wait("все вышли", 15) { GroupCalls.seats.isEmpty() }
+        main { GroupCalls.leave() }
+        // It is full
+        crowd("join/$gid/androiduser/8")
+        wait("полный звонок", 10) { sitting().size == 8 }
+        main { GroupCalls.join(trip) }
+        assertTrue("Девятый вошёл", main { !GroupCalls.busy })
+        crowd("hang")
+        wait("пусто", 10) { sitting().isEmpty() }
+        // They call: declined once it is quiet until the next call
+        crowd("join/$gid/androiduser/2/ring")
+        wait("группа звонит", 10) { GroupCalls.stage == GroupCalls.Stage.INCOMING }
+        Thread.sleep(1_500)
+        shot("group-call-incoming")
+        tap("Отклонить")
+        Thread.sleep(7_000)
+        assertTrue("Звонит снова после отказа", main { !GroupCalls.busy && sitting().size == 2 })
+        crowd("hang")
+        Thread.sleep(6_000)
+        crowd("join/$gid/androiduser/2/ring")
+        wait("второй вызов", 10) { GroupCalls.stage == GroupCalls.Stage.INCOMING }
+        tap("Ответить")
+        wait("ответили", 45) { together(2) }
+        // Removed from the group in the middle of the call
+        val before7 = main { store.room(trip)!! }
+        main { store.changeGroup(trip) { it.copy(members = it.members - bot) } }
+        wait("убранный отключён", 10) { !GroupCalls.busy }
+        main { store.changeGroup(trip) { it.copy(members = before7.members) } }
+        crowd("hang")
+        Thread.sleep(1_000)
+        // An ordinary call still works afterwards
+        main { Calls.start(bot) }
+        wait("обычный звонок после группового", 40) { Calls.stage == Calls.Stage.LIVE }
+        main { Calls.hangUp() }
+        wait("и он закончен", 20) { Calls.stage == Calls.Stage.IDLE }
+
         // A deleted message crumbles and takes its file along
         show(bot)
         Thread.sleep(2_500)

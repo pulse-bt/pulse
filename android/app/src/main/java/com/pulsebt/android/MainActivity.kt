@@ -127,7 +127,7 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(signedIn) {
                         if (signedIn) ConnectionService.start(applicationContext) else ConnectionService.stop(applicationContext)
                     }
-                    val calling = Calls.stage != Calls.Stage.IDLE
+                    val calling = Calls.stage != Calls.Stage.IDLE || GroupCalls.busy
                     LaunchedEffect(calling) { if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(calling); setTurnScreenOn(calling) } }
                     Column(Modifier.fillMaxSize()) {
                         if (Calls.barShown) CallBar(Modifier.statusBarsPadding())
@@ -147,7 +147,12 @@ class MainActivity : ComponentActivity() {
                     DustLayer()
                     store.linkRequest?.let { if (!AppLock.locked) LetInSheet(store, it) }
                     if (AppLock.locked) LockScreen()
-                    if (calling && !Calls.minimised) {
+                    if (GroupCalls.busy) {
+                        if (!GroupCalls.minimised) {
+                            BackHandler { if (GroupCalls.on) GroupCalls.minimised = true }
+                            GroupCallScreen(store, answerCall.value) { answerCall.value = false }
+                        }
+                    } else if (calling && !Calls.minimised) {
                         BackHandler { if (Calls.stage != Calls.Stage.INCOMING) Calls.minimised = true }
                         CallScreen(store, answerCall.value) { answerCall.value = false }
                     }
@@ -223,7 +228,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == "call:answer") answerCall.value = true
-        if (intent.action?.startsWith("call") == true) Calls.minimised = false
+        if (intent.action?.startsWith("call") == true) { Calls.minimised = false; GroupCalls.minimised = false }
         takeShared(intent)
         intent.getStringExtra("chat")?.let {
             store.open(it)

@@ -7,7 +7,7 @@ enum Pref {
     static let letters = "pulse_letters", preview = "pulse_note_text"
     static let tap = "pulse_tap", loads = "pulse_loads", lockAfter = "pulse_lock_after"
     static let unseen = "pulse_hide_seen", cover = "pulse_cover", dense = "pulse_dense", corners = "pulse_corners"
-    static let strangers = "pulse_strangers", adds = "pulse_adds"
+    static let strangers = "pulse_strangers", adds = "pulse_adds", thrift = "pulse_thrift"
 
     static func register() {
         // Waiting for calls in the background costs battery, so only the person can switch it on
@@ -36,6 +36,7 @@ struct SettingsView: View {
     @AppStorage(Pref.background) private var background = false
     @AppStorage(Pref.lowBattery) private var lowBattery = true
     @AppStorage(Pref.hideIP) private var hideIP = false
+    @AppStorage(Pref.thrift) private var thrift = false
     @AppStorage(Pref.who) private var who = "chats"
     @AppStorage(Pref.calm) private var calm = false
     @AppStorage(Pref.lock) private var lock = false
@@ -70,6 +71,7 @@ struct SettingsView: View {
                             SwitchRow("Ждать звонки в фоне", "moon.zzz", Binding(get: { background }, set: { if $0 { warnBackground = true } else { background = false; CallKeeper.shared.refresh() } }), background ? "Включено. Тратит батарею" : "Выключено")
                             if background { SwitchRow("Выключать при низком заряде", "battery.25", $lowBattery, "Когда останется меньше 20%") }
                             SwitchRow("Скрывать мой IP", "eye.slash", $hideIP, "Звонок пойдёт через сервер Pulse", film: "eye", struck: true)
+                            SwitchRow("Экономить трафик", "antenna.radiowaves.left.and.right", $thrift, "Видео в групповом звонке меньше и проще")
                             ChoiceRow("Кто может звонить", "person.2", $who, [("all", "Все"), ("chats", "Мои чаты"), ("nobody", "Никто")])
                         }
                     }

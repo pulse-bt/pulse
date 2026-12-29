@@ -615,7 +615,7 @@ class ChatStore(
     private val joinLater = Runnable { joinRenamed() }
 
     /** A line of the app itself in the middle of a chat */
-    private fun note(user: String, text: String) = add(user, OnlineMessage(UUID.randomUUID().toString(), false, "", "note", text, System.currentTimeMillis(), Status.READ))
+    fun note(user: String, text: String) = add(user, OnlineMessage(UUID.randomUUID().toString(), false, "", "note", text, System.currentTimeMillis(), Status.READ))
 
     /** Written by the caller into both chats */
     fun logCall(user: String, seconds: Double) {

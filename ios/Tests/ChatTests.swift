@@ -186,6 +186,112 @@ final class ChatTests: XCTestCase {
         _ = try await bot("hang")
         try await wait("бот положил трубку", 20) { calls.stage == .idle }
 
+        // A call of the whole group. The bot comes with several devices: half of them make the offer, half wait for ours
+        let many = GroupCall.shared, crew = String(trip.dropFirst(MeshManager.onlinePrefix.count)), gid = String(crew.dropFirst())
+        let hall = GroupCallView().environmentObject(mesh).environmentObject(auth)
+        func crowd(_ path: String = "state") async throws -> [String: Any] { try await bot("group/" + path) }
+        func together(_ n: Int) -> Bool { many.isOn && many.seats.count == n && many.seats.allSatisfy(\.live) }
+        _ = try await crowd("old/\(gid)/iosuser")
+        _ = try await crowd("alien/\(gid)/iosuser")
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        XCTAssertTrue(many.stage == .idle && many.running.isEmpty, "Старый или чужой сигнал сработал")
+        many.join(crew)
+        try await wait("мой звонок", 10) { many.isOn }
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        try await shot(hall, "group-call-alone")
+        let alone = try await crowd()
+        XCTAssertGreaterThan(alone["ring"] as? Int ?? 0, 0, "Вызов не ушёл")
+        _ = try await bot("call/iosuser")
+        try await Task.sleep(nanoseconds: 4_000_000_000)
+        XCTAssertTrue(!calls.isBusy && many.isOn, "Обычный звонок влез в групповой")
+        _ = try await crowd("join/\(gid)/iosuser/2")
+        try await wait("втроём", 45) { together(2) }
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        try await shot(hall, "group-call-three")
+        let three = try await crowd()
+        XCTAssertTrue((three["each"] as? [Int] ?? []).allSatisfy { $0 > 50 } && three["wrong"] as? String == "", "Кто-то не слышит: \(three)")
+        try await wait("видно, кто говорит", 15) { many.seats.contains { many.speaking.contains($0.id) } }
+        _ = try await crowd("quiet")
+        try await wait("тихо", 15) { !many.seats.contains { many.speaking.contains($0.id) } }
+        many.toggleMute()
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        let mute = try await crowd()
+        XCTAssertEqual(mute["mute"] as? Bool, true)
+        many.toggleMute()
+        _ = try await crowd("film")
+        try await wait("видео всех", 60) { together(2) && many.seats.allSatisfy { $0.camera && $0.video != nil } }
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        try await shot(hall, "group-call-video")
+        // The connections break and come back by themselves
+        _ = try await crowd("break")
+        try await wait("обрыв замечен", 45) { many.seats.contains { !$0.live } }
+        try await wait("связь вернулась", 90) { together(2) }
+        _ = try await crowd("one")
+        try await wait("один вышел", 10) { together(1) }
+        many.minimised = true
+        try await shot(MainView().environmentObject(mesh).environmentObject(auth), "group-call-bar")
+        many.minimised = false
+        // The other phone dies without a word
+        _ = try await crowd("vanish")
+        try await wait("пропавший убран", 100) { many.isOn && many.seats.isEmpty }
+        many.leave()
+        XCTAssertFalse(many.isBusy)
+        // Coming and going many times leaves nothing behind
+        _ = try await crowd("join/\(gid)/iosuser/2")
+        try await wait("плашка", 10) { many.running[crew]?.count == 2 }
+        try await shot(NavigationStack { ChatView(chatId: trip) }.environmentObject(mesh).environmentObject(auth), "group-call-join")
+        for round in 0..<4 {
+            many.join(crew)
+            if round % 2 == 0 { try await wait("вход \(round)", 45) { together(2) } } else { try await Task.sleep(nanoseconds: 700_000_000) }
+            many.leave()
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        XCTAssertTrue(!many.isBusy && many.running[crew]?.count == 2)
+        _ = try await crowd("hang")
+        try await wait("звонок кончился", 10) { many.running[crew] == nil }
+        // Eight people with pictures
+        _ = try await crowd("join/\(gid)/iosuser/7")
+        try await wait("семеро", 10) { many.running[crew]?.count == 7 }
+        _ = try await crowd("film")
+        many.join(crew)
+        try await wait("восемь человек", 90) { together(7) }
+        try await Task.sleep(nanoseconds: 10_000_000_000)
+        XCTAssertTrue(together(7), "Кто-то отвалился")
+        try await shot(hall, "group-call-eight")
+        _ = try await crowd("hang")
+        try await wait("все вышли", 15) { many.seats.isEmpty }
+        many.leave()
+        _ = try await crowd("join/\(gid)/iosuser/8")
+        try await wait("полный звонок", 10) { many.running[crew]?.count == 8 }
+        many.join(crew)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertFalse(many.isBusy, "Девятый вошёл")
+        _ = try await crowd("hang")
+        try await wait("пусто", 10) { many.running[crew] == nil }
+        // They call: declined once it is quiet until the next call
+        _ = try await crowd("join/\(gid)/iosuser/2/ring")
+        try await wait("группа звонит", 10) { many.stage == .incoming }
+        try await shot(hall, "group-call-incoming")
+        many.leave()
+        try await Task.sleep(nanoseconds: 7_000_000_000)
+        XCTAssertTrue(!many.isBusy && many.running[crew]?.count == 2, "Звонит снова после отказа")
+        _ = try await crowd("hang")
+        try await Task.sleep(nanoseconds: 6_000_000_000)
+        _ = try await crowd("join/\(gid)/iosuser/2/ring")
+        try await wait("второй вызов", 10) { many.stage == .incoming }
+        many.answer()
+        try await wait("ответили", 45) { together(2) }
+        // Removed from the group in the middle of the call
+        mesh.changeGroup(crew) { $0.memberIds.removeAll { $0 == "echobot" } }
+        try await wait("убранный отключён", 10) { !many.isBusy }
+        mesh.changeGroup(crew) { $0.memberIds.append("echobot") }
+        _ = try await crowd("hang")
+        // An ordinary call still works afterwards
+        calls.start("echobot")
+        try await wait("обычный звонок после группового", 40) { calls.stage == .live }
+        calls.hangUp()
+        try await wait("и он закончен", 20) { calls.stage == .idle }
+
         // Notes stay on the phone
         mesh.sendText("Код от домофона: спросить", in: MeshManager.savedId)
         if let got = back("file") { mesh.forward(got, to: MeshManager.savedId) }

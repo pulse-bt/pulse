@@ -65,6 +65,7 @@ object Pref {
     const val UNSEEN = "hide_seen"
     const val SECRET = "no_shots"
     const val DENSE = "dense"
+    const val THRIFT = "calls_thrift"
 
     fun start(context: Context) { app = context }
 
@@ -240,6 +241,7 @@ private fun Main(store: ChatStore, theme: String, version: String, onTheme: (Str
                     SwitchRow("Ждать звонки в фоне", Icons.Outlined.Bedtime, Calls.background, if (Calls.background) "Включено. Тратит батарею" else "Выключено") { if (it) warning = true else Calls.background = false }
                     if (Calls.background) SwitchRow("Выключать при низком заряде", Icons.Outlined.BatteryAlert, Pref.on(Pref.LOW), "Когда останется меньше 20%") { Pref.set(Pref.LOW, it) }
                     SwitchRow("Скрывать мой IP", Icons.Outlined.VisibilityOff, Pref.on(Pref.HIDE), "Звонок пойдёт через сервер Pulse", moving = { Turning("eye", Pref.on(Pref.HIDE), null, soft.ink) }) { Pref.set(Pref.HIDE, it) }
+                    SwitchRow("Экономить трафик", Icons.Outlined.DataUsage, Pref.on(Pref.THRIFT), "Видео в групповом звонке меньше и проще") { Pref.set(Pref.THRIFT, it) }
                     ChoiceRow("Кто может звонить", Icons.Outlined.People, Pref.who, listOf("all" to "Все", "chats" to "Мои чаты", "nobody" to "Никто")) { Pref.who = it }
                 }
             }

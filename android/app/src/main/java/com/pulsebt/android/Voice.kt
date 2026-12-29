@@ -61,7 +61,7 @@ class Voice(private val app: Context) {
         if (!on) { near = false; return }
         val sensor = sensors.getDefaultSensor(android.hardware.Sensor.TYPE_PROXIMITY) ?: return
         val outputs = app.getSystemService(android.media.AudioManager::class.java).getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)
-        if (Calls.busy || outputs.any { it.type in listOf(android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES, android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, android.media.AudioDeviceInfo.TYPE_USB_HEADSET) }) return
+        if (Calls.busy || GroupCalls.busy || outputs.any { it.type in listOf(android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES, android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, android.media.AudioDeviceInfo.TYPE_USB_HEADSET) }) return
         sensors.registerListener(ear, sensor, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
         if (power.isWakeLockLevelSupported(android.os.PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) dark = power.newWakeLock(android.os.PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "pulse:voice").apply { acquire(1800_000L) }
     }

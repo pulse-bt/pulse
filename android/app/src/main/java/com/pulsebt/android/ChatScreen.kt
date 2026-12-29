@@ -156,6 +156,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
     val person = store.people[user]
     val group = if (ChatStore.isGroup(user)) store.room(user) else null
     val call = rememberCaller(user)
+    val callAll = rememberGroupCaller(user)
 
     var text by remember { mutableStateOf(store.rooms.firstOrNull { it.user == user }?.draft ?: "") }
     var replyTo by remember { mutableStateOf<OnlineMessage?>(null) }
@@ -428,10 +429,12 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                         }
                     }
                     if (!saved && group == null) GlassButton("Позвонить", tone.text(), call) { Turning("call", Calls.busy && Calls.user == user, "Позвонить", it) }
+                    if (group != null && !group.left) GlassButton("Позвонить всем", tone.text(), callAll) { Turning("call", false, "Позвонить всем", it) }
                     GlassButton(if (searching) "Закрыть поиск" else "Поиск в чате", tone.text(), { searching = !searching; query = "" }) {
                         Turning("search", searching, if (searching) "Закрыть поиск" else "Поиск в чате", it)
                     }
                 }
+                if (group != null) GroupCallBar(store, user)
                 store.room(user)?.pinnedId?.let { id -> all.firstOrNull { it.id == id } }?.let { msg ->
                     Row(Modifier.fillMaxWidth().height(44.dp).glass(CircleShape).clickable(onClickLabel = "Показать закреплённое") {
                         val at = shown.indexOfFirst { it.id == msg.id }

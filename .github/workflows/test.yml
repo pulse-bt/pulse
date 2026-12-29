@@ -21,7 +21,7 @@ jobs:
   android:
     if: ${{ inputs.only != 'ios' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v5
@@ -62,7 +62,7 @@ jobs:
           A="$ANDROID_HOME/platform-tools/adb"; O=android/app/build/outputs/apk
           "$A" install -r "$O/debug/app-debug.apk"; "$A" install -r "$O/androidTest/debug/app-debug-androidTest.apk"
           "$A" logcat -c
-          timeout 900 "$A" shell am instrument -w com.pulsebt.android.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt
+          timeout 1500 "$A" shell am instrument -w com.pulsebt.android.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt
           "$A" logcat -d -b crash,main | grep -E "AndroidRuntime|TestRunner|CameraX|Transformer|Recorder|VideoCapture" | tail -150 > logcat.txt || true
           mkdir shots; "$A" pull /sdcard/Download shots || true
           cat test/bot.log
@@ -80,7 +80,7 @@ jobs:
   ios:
     if: ${{ inputs.only != 'android' }}
     runs-on: ${{ inputs.mac }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Server and films

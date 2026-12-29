@@ -9,6 +9,7 @@ struct PulseApp: App {
     @StateObject private var auth = AuthManager()
     @StateObject private var lock = AppLock()
     @ObservedObject private var calls = CallCenter.shared
+    @ObservedObject private var group = GroupCall.shared
     @AppStorage("pulse_theme") private var theme = "system"
     @AppStorage(Pref.cover) private var cover = false
 
@@ -28,9 +29,11 @@ struct PulseApp: App {
                 }
             }
             .overlay { if calls.stage != .idle, !calls.minimised, !(calls.stage == .incoming && calls.systemShowsIncoming) { CallView().transition(.opacity) } }
+            .overlay { if group.isBusy, !group.minimised, !group.systemShowsIncoming { GroupCallView().transition(.opacity) } }
             .animation(.easeOut(duration: 0.2), value: calls.stage == .idle || calls.minimised)
+            .animation(.easeOut(duration: 0.2), value: !group.isBusy || group.minimised)
             .overlay { if cover, scenePhase != .active { Color.paper.ignoresSafeArea() } }
-            .overlay { if lock.isLocked && !calls.isBusy { LockView(lock: lock) } }
+            .overlay { if lock.isLocked && !calls.isBusy && !group.isBusy { LockView(lock: lock) } }
             .sheet(item: $mesh.linkRequest) { LetInSheet(request: $0).environmentObject(mesh) }
             .environmentObject(mesh)
             .environmentObject(updater)
@@ -50,6 +53,7 @@ struct PulseApp: App {
                 }
                 mesh.onlineRelay.onSessionEnded = { banned in
                     CallCenter.shared.hangUp()
+                    GroupCall.shared.leave()
                     mesh.signOut()
                     auth.logout()
                     auth.isBanned = banned

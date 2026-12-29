@@ -153,6 +153,7 @@ struct ChatView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
                     if chosen.isEmpty { header } else { choiceBar }
+                    if group != nil { GroupCallBar(key: user, tone: tone) }
                     if let msg = pinned { pinBar(msg) { withAnimation { proxy.scrollTo(row(msg.id), anchor: .center) } } }
                 }
             }
@@ -357,6 +358,9 @@ struct ChatView: View {
                 }
                 if !user.isEmpty && group == nil {
                     Button { focused = false; CallCenter.shared.start(user) } label: { GlassMotion(name: "call", play: .turn(callCenter.isBusy && callCenter.user == user), tint: tone.text) }.accessibilityLabel("Позвонить")
+                }
+                if let group = group, group.left != true {
+                    Button { focused = false; GroupCall.shared.join(user) } label: { GlassMotion(name: "call", play: .turn(false), tint: tone.text) }.accessibilityLabel("Позвонить всем")
                 }
                 Button { withAnimation(.snappy) { searching.toggle(); query = "" } } label: {
                     GlassMotion(name: "search", play: .turn(searching), tint: tone.text)
