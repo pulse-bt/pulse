@@ -84,6 +84,27 @@ object Pref {
         get() { turn; return prefs.getString("letters", "16")!! }
         set(value) { prefs.edit().putString("letters", value).apply(); turn++ }
 
+    /** The reaction of a double tap, empty for none */
+    var tap: String
+        get() { turn; return prefs.getString("tap", "❤️")!! }
+        set(value) { prefs.edit().putString("tap", value).apply(); turn++ }
+
+    /** When files load by themselves: always, wifi, never */
+    var loads: String
+        get() { turn; return prefs.getString("loads", "always")!! }
+        set(value) { prefs.edit().putString("loads", value).apply(); turn++ }
+
+    val loadsNow: Boolean get() = when (loads) {
+        "never" -> false
+        "wifi" -> !app.getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered
+        else -> true
+    }
+
+    /** How long the app may be away before it locks, in minutes */
+    var lockAfter: String
+        get() { turn; return prefs.getString("lock_after", "0")!! }
+        set(value) { prefs.edit().putString("lock_after", value).apply(); turn++ }
+
     /** Also when animations are off in the settings of the phone */
     val calm: Boolean get() = on(CALM) || Settings.Global.getFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
 }
@@ -92,7 +113,19 @@ object AppLock {
     var locked by mutableStateOf(false)
     private var asking = false
 
-    fun hide() { if (Pref.on(Pref.LOCK) && !asking) locked = true }
+    private var left = 0L
+
+    fun hide() {
+        if (!Pref.on(Pref.LOCK) || asking) return
+        left = android.os.SystemClock.elapsedRealtime()
+        if (Pref.lockAfter == "0") locked = true
+    }
+
+    /** The app is on the screen again */
+    fun back() {
+        if (left > 0 && Pref.on(Pref.LOCK) && android.os.SystemClock.elapsedRealtime() - left >= Pref.lockAfter.toLong() * 60_000) locked = true
+        left = 0
+    }
 
     fun possible(context: Context) = context.getSystemService(KeyguardManager::class.java).isDeviceSecure
 
@@ -214,6 +247,7 @@ private fun Main(store: ChatStore, theme: String, version: String, onTheme: (Str
             SwitchRow("Вход по отпечатку", Icons.Outlined.Fingerprint, Pref.on(Pref.LOCK), if (AppLock.possible(context)) "Или по коду телефона" else "Сначала поставь на телефон код или отпечаток", AppLock.possible(context) && Build.VERSION.SDK_INT >= 28) { on ->
                 AppLock.check(context, if (on) "Включить защиту" else "Выключить защиту") { if (it) Pref.set(Pref.LOCK, on) }
             }
+            if (Pref.on(Pref.LOCK)) ChoiceRow("Блокировать", Icons.Outlined.Lock, Pref.lockAfter, listOf("0" to "Сразу", "1" to "Через минуту", "5" to "Через 5 минут", "60" to "Через час")) { Pref.lockAfter = it }
             if (signedIn) {
                 CardRow("Устройства", Icons.Outlined.Devices, onClick = { onPage(Page.DEVICES) }, note = if (store.deviceCount > 1) "${store.deviceCount}" else null) { Arrow() }
                 CardRow("Заблокированные", Icons.Outlined.Block, onClick = { onPage(Page.BLOCKED) }) { Arrow() }
@@ -226,6 +260,8 @@ private fun Main(store: ChatStore, theme: String, version: String, onTheme: (Str
         if (signedIn) {
             Section("Чаты")
             CardGroup {
+                ChoiceRow("Двойное нажатие", Icons.Outlined.TouchApp, Pref.tap, Motion.reactions.keys.map { it to it } + ("" to "Ничего")) { Pref.tap = it }
+                ChoiceRow("Загружать файлы", Icons.Outlined.Download, Pref.loads, listOf("always" to "Всегда", "wifi" to "Только по Wi-Fi", "never" to "По нажатию")) { Pref.loads = it }
                 CardRow("Сохранить копию чатов", Icons.Outlined.CloudUpload, onClick = { copyNote = "Сохраняем…"; store.history { data -> auth.uploadBackup(data) { copyNote = it } } }, note = "Без фото и файлов")
                 CardRow("Восстановить чаты", Icons.Outlined.CloudDownload, onClick = { restoring = true })
             }

@@ -11,8 +11,10 @@ struct ChatView: View {
     @State private var text = ""
     @State private var replyTo: ChatMessage?
     @State private var editing: ChatMessage?
-    @State private var forwarding: ChatMessage?
-    @State private var deleting: ChatMessage?
+    @State private var forwarding: [ChatMessage] = []
+    @State private var deleting: [ChatMessage] = []
+    @State private var chosen: Set<String> = [] // several messages at once
+    @State private var firstNew: String? // the first message that was not read when the chat opened
     @State private var photo: ChatMessage?
     @State private var movie: ChatMessage?
     @State private var document: URL?
@@ -74,6 +76,10 @@ struct ChatView: View {
                             Text(When.day(msg.timestamp)).font(.footnote.weight(.medium)).foregroundColor(.quiet).padding(.horizontal, 12).padding(.vertical, 6)
                                 .background(Color.paper.opacity(wall.kind == "photo" ? 0.8 : 0), in: Capsule()).padding(.vertical, 8)
                         }
+                        if msg.id == firstNew {
+                            Text("Новые сообщения").font(.footnote.weight(.medium)).foregroundColor(tone.text).padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(Color.card, in: Capsule()).padding(.vertical, 8)
+                        }
                         if msg.kind == "note" { NoteRow(msg: msg).padding(.vertical, 8).id(msg.id) } else {
                         let next = i + 1 < list.count ? list[i + 1] : nil
                         HStack(alignment: .bottom, spacing: 8) {
@@ -82,14 +88,16 @@ struct ChatView: View {
                             msg: msg, tone: tone, isGroup: (user.isEmpty && !saved || group != nil) && !together(previous, msg),
                             onReply: { replyTo = msg; editing = nil; focused = true },
                             onEdit: { editing = msg; replyTo = nil; text = msg.text; focused = true },
-                            onForward: { forwarding = msg },
-                            onDelete: { deleting = msg },
+                            onForward: { forwarding = [msg] },
+                            onDelete: { deleting = [msg] },
                             onPhoto: { focused = false; photo = msg },
                             onOpen: { open(msg) },
                             onSelect: { selecting = msg },
+                            onChoose: { focused = false; withAnimation(.soft(0.2)) { chosen = [msg.id] } },
                             onQuote: { id in withAnimation { proxy.scrollTo(id, anchor: .center) } }
                         )
                         }
+                        .modifier(Choosing(active: !chosen.isEmpty, on: chosen.contains(msg.id), wash: tone.wash) { chosen.formSymmetricDifference([msg.id]) })
                         .modifier(Arrive(msg: msg))
                         .transition(.asymmetric(insertion: .identity, removal: .identity))
                         .padding(.top, !newDay && !together(previous, msg) ? 10 : 3)
@@ -139,13 +147,19 @@ struct ChatView: View {
             .background { WallView(wall: wall, tone: tone).ignoresSafeArea() }
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
-                    header
+                    if chosen.isEmpty { header } else { choiceBar }
                     if let msg = pinned { pinBar(msg) { withAnimation { proxy.scrollTo(msg.id, anchor: .center) } } }
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { if mesh.isBlocked(user) { blockedBar } else { composer } }
             .onAppear {
                 ttl = TTLOption(rawValue: UserDefaults.standard.integer(forKey: "pulse_timer_\(chatId)")) ?? .off
+                if let id = mesh.jump, mesh.message(id, in: chatId) != nil {
+                    mesh.jump = nil
+                    // Rows get their real height only once drawn, so once more a little later
+                    for delay in [0.05, 0.5] { DispatchQueue.main.asyncAfter(deadline: .now() + delay) { proxy.scrollTo(id, anchor: .center) } }
+                    return
+                }
                 proxy.scrollTo("end", anchor: .bottom)
                 scroll.hold(1.5)
             }
@@ -170,6 +184,9 @@ struct ChatView: View {
         .toolbar(.hidden, for: .tabBar)
         .onAppear {
             mesh.activeChatId = chatId
+            if let count = mesh.rooms.first(where: { $0.id == chatId })?.unread, count > 0 {
+                firstNew = (mesh.messagesByChat[chatId] ?? []).filter { !$0.isFromMe && $0.kind != "note" }.suffix(count).first?.id
+            }
             mesh.markRead(chatId)
             total = mesh.messagesByChat[chatId]?.count ?? 0
             mesh.voiceAndNotify.next = { [weak mesh] id in
@@ -253,16 +270,40 @@ struct ChatView: View {
         .sheet(item: $selecting) { SelectText(text: $0.text).presentationDetents([.medium, .large]) }
         .sheet(isPresented: $polling) { PollSheet(chatId: chatId) }
         .sheet(isPresented: $making) { StickerMaker() }
-        .sheet(item: $forwarding) { ForwardSheet(msg: $0) }
+        .sheet(isPresented: Binding(get: { !forwarding.isEmpty }, set: { if !$0 { forwarding = [] } })) { ForwardSheet(list: forwarding) { chosen = [] } }
         .overlay { if let msg = photo { PhotoViewer(id: msg.id, data: msg.imageData ?? Data()) { photo = nil }.id(msg.id) } }
-        .confirmationDialog("Удалить сообщение?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
-            if let msg = deleting {
-                if msg.isFromMe && !user.isEmpty || mesh.isAdmin(chatId) {
-                    Button(group == nil ? "Удалить у обоих" : "Удалить у всех", role: .destructive) { mesh.delete(msg, forBoth: true) }
-                }
-                Button("Удалить у меня", role: .destructive) { mesh.delete(msg, forBoth: false) }
+        .confirmationDialog(deleting.count > 1 ? "Удалить выбранные сообщения: \(deleting.count)?" : "Удалить сообщение?", isPresented: Binding(get: { !deleting.isEmpty }, set: { if !$0 { deleting = [] } }), titleVisibility: .visible) {
+            if deleting.allSatisfy(\.isFromMe) && !user.isEmpty || mesh.isAdmin(chatId) {
+                Button(group == nil ? "Удалить у обоих" : "Удалить у всех", role: .destructive) { remove(forBoth: true) }
             }
+            Button("Удалить у меня", role: .destructive) { remove(forBoth: false) }
         }
+    }
+
+    private func remove(forBoth: Bool) {
+        deleting.forEach { mesh.delete($0, forBoth: forBoth) }
+        deleting = []
+        chosen = []
+    }
+
+    // MARK: Several messages
+
+    private var choiceBar: some View {
+        let list = (mesh.messagesByChat[chatId] ?? []).filter { chosen.contains($0.id) }
+        let texts = list.filter(\.isText).map(\.text)
+        return HStack(spacing: 8) {
+            Button { chosen = [] } label: { GlassIcon(system: "xmark", tint: tone.text) }.accessibilityLabel("Снять выбор")
+            Text("Выбрано: \(list.count)").font(.system(size: 16, weight: .semibold)).foregroundColor(.ink).lineLimit(1)
+                .padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).glass(Capsule(), tint: tone.text)
+            if !texts.isEmpty {
+                Button { UIPasteboard.general.string = texts.joined(separator: "\n"); chosen = [] } label: { GlassIcon(system: "doc.on.doc", tint: tone.text) }.accessibilityLabel("Скопировать")
+            }
+            if list.allSatisfy(mesh.canForward) {
+                Button { forwarding = list } label: { GlassIcon(system: "arrowshape.turn.up.right", tint: tone.text) }.accessibilityLabel("Переслать")
+            }
+            Button { deleting = list } label: { GlassIcon(system: "trash", tint: .danger) }.accessibilityLabel("Удалить")
+        }
+        .buttonStyle(.plain).padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 6)
     }
 
     // MARK: Header
@@ -463,7 +504,8 @@ struct ChatView: View {
                         .onChange(of: text) { _ in typing(); let now = canSend; DispatchQueue.main.async { wasTyped = now } }
                 }
                 if canSend && !mesh.voiceAndNotify.isRecording {
-                    Button(action: send) { SendIcon(tone: tone, arrow: true, from: wasTyped, check: editing != nil) }
+                    Button { send() } label: { SendIcon(tone: tone, arrow: true, from: wasTyped, check: editing != nil) }
+                        .contextMenu { if editing == nil, !saved { Button { send(hush: true) } label: { Label("Отправить без звука", systemImage: "bell.slash") } } }
                         .buttonStyle(.plain).accessibilityLabel(editing != nil ? "Сохранить" : "Отправить")
                 } else {
                     VoiceRecorder(voice: mesh.voiceAndNotify, tone: tone, fromArrow: wasTyped, hold: hold, onCircle: {
@@ -548,17 +590,17 @@ struct ChatView: View {
         mesh.onlineRelay.sendTyping(to: user)
     }
 
-    private func send() {
+    private func send(hush: Bool = false) {
         if let msg = editing {
             mesh.edit(msg, to: text)
             editing = nil
         } else if !photos.isEmpty {
             let caption = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            for (i, data) in photos.enumerated() { mesh.sendPhoto(data, in: chatId, ttl: ttl, replyTo: i == 0 ? replyTo : nil, caption: i == 0 ? caption : "") }
+            for (i, data) in photos.enumerated() { mesh.sendPhoto(data, in: chatId, ttl: ttl, replyTo: i == 0 ? replyTo : nil, caption: i == 0 ? caption : "", hush: hush) }
             photos = []
             replyTo = nil
         } else {
-            mesh.sendText(text, in: chatId, ttl: ttl, replyTo: replyTo)
+            mesh.sendText(text, in: chatId, ttl: ttl, replyTo: replyTo, hush: hush)
             replyTo = nil
         }
         text = ""
@@ -812,6 +854,7 @@ struct Bubble: View {
     let onPhoto: () -> Void
     let onOpen: () -> Void
     let onSelect: () -> Void
+    let onChoose: () -> Void
     let onQuote: (String) -> Void
     var still: UIImage? = nil // a picture of this message is being taken, with this frame of the video
     @Environment(\.colorScheme) private var scheme
@@ -824,6 +867,7 @@ struct Bubble: View {
     private var online: Bool { mesh.isRich(msg.chatId) }
     private var saved: Bool { msg.chatId == MeshManager.savedId }
     @AppStorage(Pref.letters) private var letters = "16"
+    @AppStorage(Pref.tap) private var tap = "❤️"
     private var bare: Bool { msg.kind == "sticker" || msg.kind == "circle" || msg.isLargeEmoji }
 
     var body: some View {
@@ -833,7 +877,7 @@ struct Bubble: View {
                 bubble
                     .background { Spot(id: msg.id, picture: picture) }
                     // Media opens on the first tap, so there nothing waits for a second one
-                    .gesture(TapGesture(count: 2).onEnded { if online { love() } }, including: ["photo", "video", "file", "circle"].contains(msg.kind ?? "") || msg.imageData != nil ? .subviews : .all)
+                    .gesture(TapGesture(count: 2).onEnded { if online { love() } }, including: tap.isEmpty || ["photo", "video", "file", "circle"].contains(msg.kind ?? "") || msg.imageData != nil ? .subviews : .all)
                     .overlay(alignment: .bottomTrailing) { if burst != nil { HeartBurst().offset(x: 30, y: 46) } }
                     .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 20, style: .continuous))
                     .contextMenu { menu }
@@ -905,8 +949,8 @@ struct Bubble: View {
     }
 
     private func love() {
-        let adds = msg.reactions?["me"] != "❤️"
-        withAnimation(.soft(0.35)) { mesh.react("❤️", to: msg) }
+        let adds = tap == "❤️" && msg.reactions?["me"] != tap
+        withAnimation(.soft(0.35)) { mesh.react(tap, to: msg) }
         guard adds else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         guard !Pref.isCalm else { return }
@@ -1096,39 +1140,76 @@ struct Bubble: View {
         if let caption = msg.caption { Button { UIPasteboard.general.string = caption } label: { Label("Скопировать подпись", systemImage: "doc.on.doc") } }
         if msg.kind == "sticker", let png = msg.imageData { Button { mesh.addSticker(png); mesh.notice = "Стикер добавлен к твоим" } label: { Label("Добавить к своим", systemImage: "face.smiling") } }
         if let url = msg.localFile { ShareLink(item: url) { Label("Поделиться", systemImage: "square.and.arrow.up") } }
-        if online && msg.ttlSeconds == 0 && (msg.file == nil || here) { Button(action: onForward) { Label("Переслать", systemImage: "arrowshape.turn.up.right") } }
+        if mesh.canForward(msg) { Button(action: onForward) { Label("Переслать", systemImage: "arrowshape.turn.up.right") } }
+        if online { Button(action: onChoose) { Label("Выбрать", systemImage: "checkmark.circle") } }
         Button(role: .destructive, action: onDelete) { Label("Удалить", systemImage: "trash") }
     }
 }
 
+/// While messages are being chosen a tap only chooses
+private struct Choosing: ViewModifier {
+    let active: Bool, on: Bool, wash: Color
+    let toggle: () -> Void
+    func body(content: Content) -> some View {
+        content
+            .allowsHitTesting(!active)
+            .background { if on { RoundedRectangle(cornerRadius: 20, style: .continuous).fill(wash) } }
+            .overlay { if active { Button(action: toggle) { Color.clear.contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(on ? "Снять выбор" : "Выбрать") } }
+    }
+}
+
+/// Several messages to several chats
 struct ForwardSheet: View {
     @EnvironmentObject var mesh: MeshManager
     @Environment(\.dismiss) private var dismiss
-    let msg: ChatMessage
+    let list: [ChatMessage]
+    var onSent: () -> Void = {}
+    @State private var to: Set<String> = []
+    @State private var named = true
+
+    private var rooms: [ChatRoom] {
+        mesh.rooms.filter { mesh.isRich($0.id) && $0.left != true && !mesh.isBlocked(mesh.peerUsername($0.id) ?? "") }.sorted { $0.lastMessageDate > $1.lastMessageDate }
+    }
 
     var body: some View {
         NavigationStack {
-            List(mesh.rooms.filter { mesh.isRich($0.id) && !mesh.isBlocked(mesh.peerUsername($0.id) ?? "") }) { room in
-                let user = mesh.peerUsername(room.id) ?? ""
-                Button {
-                    mesh.forward(msg, to: room.id)
-                    dismiss()
-                } label: {
-                    HStack(spacing: 12) {
-                        if room.id == MeshManager.savedId { SavedAvatar(size: 40) } else {
-                            Avatar(name: mesh.profiles[user]?.shownName ?? room.title, tone: mesh.tone(user), photo: mesh.profiles[user]?.avatarImageData, size: 40)
-                        }
-                        Text(mesh.profiles[user]?.shownName ?? room.title).foregroundColor(.ink)
+            List(rooms) { room in row(room).listRowBackground(Color.card) }
+                .scrollContentBackground(.hidden)
+                .background(Color.paper)
+                .safeAreaInset(edge: .bottom) {
+                    VStack(spacing: 12) {
+                        CardGroup { SwitchRow("Имя автора", "person", $named) }
+                        WideButton(title: "Переслать", run: send).disabled(to.isEmpty).opacity(to.isEmpty ? 0.5 : 1)
                     }
+                    .padding(.horizontal, 20).padding(.vertical, 12).background(Color.paper)
                 }
-                .listRowBackground(Color.card)
-            }
-            .scrollContentBackground(.hidden)
-            .background(Color.paper)
-            .navigationTitle("Кому переслать")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() } } }
+                .navigationTitle("Кому переслать")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() } } }
         }
+    }
+
+    private func row(_ room: ChatRoom) -> some View {
+        let user = mesh.peerUsername(room.id) ?? ""
+        let name = mesh.profiles[user]?.shownName ?? room.title
+        return Button { to.formSymmetricDifference([room.id]) } label: {
+            HStack(spacing: 12) {
+                if room.id == MeshManager.savedId { SavedAvatar(size: 40) } else {
+                    Avatar(name: name, tone: mesh.tone(user), photo: mesh.profiles[user]?.avatarImageData, size: 40)
+                }
+                Text(name).foregroundColor(.ink).lineLimit(1)
+                Spacer()
+                if to.contains(room.id) { Image(systemName: "checkmark").font(.system(size: 17, weight: .semibold)).foregroundColor(.brand) }
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(to.contains(room.id) ? .isSelected : [])
+    }
+
+    private func send() {
+        for room in rooms where to.contains(room.id) { list.forEach { mesh.forward($0, to: room.id, named: named) } }
+        onSent()
+        dismiss()
     }
 }
 

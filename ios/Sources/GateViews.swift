@@ -102,7 +102,19 @@ final class AppLock: ObservableObject {
 
     init() { isLocked = Self.on }
 
-    func hide() { if Self.on, !asking { isLocked = true } }
+    private var left: Date?
+
+    func hide() {
+        guard Self.on, !asking else { return }
+        left = Date()
+        if Pref.lockMinutes == 0 { isLocked = true }
+    }
+
+    /// The app is on the screen again
+    func back() {
+        if let left = left, Self.on, abs(Date().timeIntervalSince(left)) >= Pref.lockMinutes * 60 { isLocked = true }
+        left = nil
+    }
 
     static func check(_ reason: String) async -> Bool {
         (try? await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) == true

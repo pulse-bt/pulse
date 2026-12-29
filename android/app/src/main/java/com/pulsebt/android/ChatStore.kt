@@ -55,7 +55,8 @@ data class OnlineMessage(
     val sender: String = "", // username of the author, in groups
     val keep: Boolean = false, // others still need the file on the server
     val options: List<String> = emptyList(), // answers of a poll
-    val votes: Map<String, Int> = emptyMap()
+    val votes: Map<String, Int> = emptyMap(),
+    val hush: Boolean = false // arrives without a sound
 ) {
     val ready: Boolean get() = info == null || readyAt > 0
     /** Files start the timer only when they are there */
@@ -446,7 +447,7 @@ class ChatStore(
         .putOpt("replyId", m.replyId).putOpt("replyText", m.replyText).putOpt("fwd", m.forwardedFrom)
         .put("reactions", JSONObject(m.reactions)).put("duration", m.duration).put("wave", JSONArray(m.wave))
         .putOpt("info", m.info?.json()).putOpt("preview", m.preview).put("sticker", m.sticker).put("readyAt", m.readyAt).put("lost", m.lost)
-        .put("sender", m.sender).put("keep", m.keep).put("options", JSONArray(m.options)).put("votes", JSONObject(m.votes))
+        .put("sender", m.sender).put("keep", m.keep).put("options", JSONArray(m.options)).put("votes", JSONObject(m.votes)).put("hush", m.hush)
 
     private fun messageFrom(o: JSONObject) = OnlineMessage(
         id = o.getString("id"), mine = o.optBoolean("mine"), author = o.optString("author"), kind = o.optString("kind", "text"),
@@ -459,7 +460,7 @@ class ChatStore(
         wave = o.optJSONArray("wave")?.let { w -> List(w.length()) { w.optInt(it) } } ?: emptyList(),
         info = o.optJSONObject("info")?.let(MediaInfo::from), preview = o.str("preview"), sticker = o.optInt("sticker", -1),
         readyAt = o.optLong("readyAt"), lost = o.optBoolean("lost"), sender = o.optString("sender"), keep = o.optBoolean("keep"), options = o.texts("options"),
-        votes = o.optJSONObject("votes")?.let { v -> v.keys().asSequence().associateWith { v.optInt(it) } } ?: emptyMap()
+        hush = o.optBoolean("hush"), votes = o.optJSONObject("votes")?.let { v -> v.keys().asSequence().associateWith { v.optInt(it) } } ?: emptyMap()
     )
 
     // People
@@ -621,13 +622,13 @@ class ChatStore(
         save()
     }
 
-    fun sendText(user: String, text: String, ttl: Int, replyTo: OnlineMessage?) {
+    fun sendText(user: String, text: String, ttl: Int, replyTo: OnlineMessage?, hush: Boolean = false) {
         val clean = text.trim()
-        if (clean.isNotEmpty()) add(user, outgoing("text", clean, ttl, replyTo))
+        if (clean.isNotEmpty()) add(user, outgoing("text", clean, ttl, replyTo).copy(hush = hush))
     }
 
-    fun sendPhoto(user: String, jpeg: ByteArray, ttl: Int, replyTo: OnlineMessage? = null, caption: String = "") {
-        val msg = outgoing("photo", caption.ifBlank { "Фото" }, ttl, replyTo)
+    fun sendPhoto(user: String, jpeg: ByteArray, ttl: Int, replyTo: OnlineMessage? = null, caption: String = "", hush: Boolean = false) {
+        val msg = outgoing("photo", caption.ifBlank { "Фото" }, ttl, replyTo).copy(hush = hush)
         storeMedia(msg.id, jpeg) { add(user, msg) }
     }
 
@@ -636,14 +637,19 @@ class ChatStore(
         storeMedia(msg.id, clip.data) { add(user, msg) }
     }
 
-    fun forward(msg: OnlineMessage, to: String) {
+    fun canForward(msg: OnlineMessage) = msg.ttl == 0 && msg.kind != "call" && msg.kind != "note" && (msg.info == null || isHere(msg))
+
+    /** A message found by the search, to be shown when its chat opens */
+    var jump by mutableStateOf<Pair<String, String>?>(null)
+
+    fun forward(msg: OnlineMessage, to: String, named: Boolean = true) {
         val copy = msg.copy(
             sender = "", keep = false, votes = emptyMap(), id = UUID.randomUUID().toString(), mine = true, author = my.name.value, time = System.currentTimeMillis(),
             status = Status.SENDING, ttl = 0, replyId = null, replyText = null, edited = false, reactions = emptyMap(),
-            forwardedFrom = msg.forwardedFrom ?: msg.author
+            forwardedFrom = if (named) msg.forwardedFrom ?: msg.author else null, hush = false
         )
         open(to)
-        if (msg.kind == "text" || msg.kind == "sticker" && msg.sticker >= 0 || msg.kind == "poll") return add(to, copy.copy(votes = emptyMap(), sender = "", keep = false))
+        if (msg.kind == "text" || msg.kind == "sticker" && msg.sticker >= 0 || msg.kind == "poll") return io.execute { main.post { add(to, copy) } } // in one line with the photos, so the order stays
         if (msg.info != null) {
             if (!isHere(msg)) return say("Сначала скачай файл")
             scope.launch {
@@ -814,7 +820,7 @@ class ChatStore(
     }
 
     private fun autoDownload(user: String, msg: OnlineMessage) {
-        if (!msg.ready && !msg.mine && msg.info!!.size <= FileBox.AUTO_LIMIT) download(user, msg.id)
+        if (!msg.ready && !msg.mine && msg.info!!.size <= FileBox.AUTO_LIMIT && Pref.loadsNow) download(user, msg.id)
     }
 
     private fun forget(msg: OnlineMessage) {
@@ -970,6 +976,7 @@ class ChatStore(
         if (m.kind == "voice") env.put("dur", m.duration).put("w", JSONArray(m.wave))
         if (m.ttl > 0) env.put("ttl", m.ttl)
         env.putOpt("r", m.replyId).putOpt("rt", m.replyText).putOpt("fwd", m.forwardedFrom)
+        if (m.hush) env.put("q", 1)
         return env
     }
 
@@ -1260,7 +1267,7 @@ class ChatStore(
                         else -> if (known) title(kind, info, sticker) else env.str("x") ?: NEW_VERSION
                     },
                     time = System.currentTimeMillis(), status = if (own) Status.SENT else Status.DELIVERED, ttl = maxOf(0, env.optInt("ttl")),
-                    replyId = ref, replyText = env.str("rt"), forwardedFrom = env.str("fwd"),
+                    replyId = ref, replyText = env.str("rt"), forwardedFrom = env.str("fwd"), hush = env.optInt("q") == 1,
                     duration = env.optDouble("dur", length),
                     wave = env.optJSONArray("w")?.let { w -> List(minOf(w.length(), 32)) { w.optInt(it).coerceIn(0, 100) } } ?: emptyList(),
                     info = info, preview = if (info != null) env.str("th") else null, sticker = if (sticker in Sticker.all.indices) sticker else -1
@@ -1280,7 +1287,7 @@ class ChatStore(
         if (foreground && active == key) return sendRead(key, listOf(msg))
         editRoom(key) { it.copy(unread = it.unread + 1, archived = it.archived && isMuted(key)) }
         val calledMe = group && msg.kind == "text" && Regex("@" + Regex.escape(username) + "(?![a-z0-9_])").containsMatchIn(msg.text.lowercase())
-        if (!isMuted(key) || calledMe) notify(key, if (group) "${if (msg.mine) msg.author else name(msg.sender)} в «${name(key)}»" else name(key), msg.text)
+        if (!isMuted(key) || calledMe) notify(key, if (group) "${if (msg.mine) msg.author else name(msg.sender)} в «${name(key)}»" else name(key), msg.text, msg.hush)
     }
 
     /** In a group only the author learns that the message was read */
@@ -1307,7 +1314,7 @@ class ChatStore(
         }
     }
 
-    private fun notify(user: String, title: String, text: String) {
+    private fun notify(user: String, title: String, text: String, hush: Boolean) {
         val intent = Intent(app, MainActivity::class.java).putExtra("chat", user).setAction("chat:$user")
         val tap = PendingIntent.getActivity(app, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val shown = if (Pref.on(Pref.PREVIEW)) text else "Новое сообщение"
@@ -1321,7 +1328,7 @@ class ChatStore(
         // The typed text comes back inside the intent, so this one has to be mutable. It names our own receiver
         val replyAction = NotificationCompat.Action.Builder(0, "Ответить", act("reply", if (android.os.Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_UPDATE_CURRENT))
             .addRemoteInput(androidx.core.app.RemoteInput.Builder("text").setLabel("Сообщение").build()).setAuthenticationRequired(true).build()
-        val note = NotificationCompat.Builder(app, if (my.sound.value) "pulse_messages" else "pulse_silent")
+        val note = NotificationCompat.Builder(app, if (my.sound.value && !hush) "pulse_messages" else "pulse_silent")
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setColor(tone(user).argb)
             .setContentTitle(title)

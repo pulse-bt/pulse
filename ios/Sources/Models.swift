@@ -73,6 +73,7 @@ struct ChatMessage: Identifiable, Hashable, Codable {
     var keep: Bool? = nil        // others still need the file on the server
     var options: [String]? = nil // a poll
     var votes: [String: Int]? = nil
+    var hush: Bool? = nil        // arrives without a sound
 }
 
 struct ChatRoom: Identifiable, Hashable, Codable {

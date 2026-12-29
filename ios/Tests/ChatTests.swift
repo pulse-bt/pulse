@@ -61,7 +61,7 @@ final class ChatTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(mesh.messagesByChat[chat]?.first?.status.rank ?? 0, DeliveryStatus.sent.rank)
 
         for index in [0, 1] { mesh.sendSticker(index, in: chat, ttl: .off, replyTo: nil) }
-        try await wait("стикер назад") { back("sticker")?.sticker == 1 }
+        try await wait("стикер назад") { mesh.messagesByChat[chat]?.contains { !$0.isFromMe && $0.sticker == 1 } == true } // the bot may answer two in any order
 
         // A sticker of my own goes there and comes back as the same picture
         let photo = UIGraphicsImageRenderer(size: CGSize(width: 900, height: 600)).image { context in
@@ -189,6 +189,11 @@ final class ChatTests: XCTestCase {
         // Notes stay on the phone
         mesh.sendText("Код от домофона: спросить", in: MeshManager.savedId)
         if let got = back("file") { mesh.forward(got, to: MeshManager.savedId) }
+        // Without the name of the author, and a message without a sound comes as any other
+        if let got = back("sticker") { mesh.forward(got, to: chat, named: false) }
+        XCTAssertNil(mesh.messagesByChat[chat]?.last?.forwardedFrom)
+        mesh.sendText("тихо", in: chat, ttl: .off, hush: true)
+        try await wait("тихое назад") { mesh.messagesByChat[chat]?.contains { !$0.isFromMe && $0.text == "тихо" } == true }
         let notes = mesh.messagesByChat[MeshManager.savedId] ?? []
         XCTAssertEqual(notes.count, 2)
         XCTAssertTrue(notes.allSatisfy { $0.status == .read })

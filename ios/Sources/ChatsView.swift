@@ -35,7 +35,18 @@ struct RootView: View {
         }
     }
 
-    private var chats: some View { NavigationStack(path: $path) { ChatsView(path: $path) { tab = 2; settingsPath.append("proxy") } } }
+    private var chats: some View {
+        NavigationStack(path: $path) { ChatsView(path: $path) { tab = 2; settingsPath.append("proxy") } }
+            .onAppear(perform: openAsked).onChange(of: mesh.openRequest) { _ in openAsked() }
+    }
+    /// The chat of a tapped notification
+    private func openAsked() {
+        guard let chat = mesh.openRequest else { return }
+        mesh.openRequest = nil
+        guard mesh.rooms.contains(where: { $0.id == chat }) else { return }
+        tab = 0
+        if path != [chat] { path = [chat] }
+    }
     private var profile: some View { NavigationStack { MyProfileView() } }
     private var settings: some View {
         NavigationStack(path: $settingsPath) { SettingsView().navigationDestination(for: String.self) { _ in ProxyView() } }
@@ -83,6 +94,14 @@ struct ChatsView: View {
             room.title.lowercased().contains(q)
                 || mesh.peerUsername(room.id).flatMap { mesh.profiles[$0]?.shownName.lowercased().contains(q) } == true
         }
+    }
+
+    /// Words inside the messages
+    private var foundMessages: [ChatMessage] {
+        let words = query.trimmingCharacters(in: .whitespaces)
+        guard words.count > 1 else { return [] }
+        let all = rooms.flatMap { mesh.messagesByChat[$0.id] ?? [] }.filter { $0.kind != "note" && $0.text.localizedCaseInsensitiveContains(words) }
+        return Array(all.sorted { $0.timestamp > $1.timestamp }.prefix(50))
     }
 
     var body: some View {
@@ -155,6 +174,11 @@ struct ChatsView: View {
                 ForEach(people) { user in
                     Button { profileUser = user } label: { personRow(user) }.buttonStyle(.plain).plainRow()
                 }
+                let found = foundMessages
+                if !found.isEmpty { Text("Сообщения").font(.headline).foregroundColor(.quiet).padding(.top, 12).padding(.horizontal, 20).plainRow() }
+                ForEach(found) { msg in
+                    Button { mesh.jump = msg.id; path = [msg.chatId] } label: { FoundRow(msg: msg, words: query.trimmingCharacters(in: .whitespaces)) }.buttonStyle(.plain).plainRow()
+                }
             } else if !rooms.contains(where: { $0.id != MeshManager.savedId }) {
                 VStack(spacing: 10) {
                     MotionIcon(name: "friend", play: .once(1), size: 132)
@@ -202,7 +226,7 @@ struct ChatsView: View {
             if searching {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").foregroundColor(.quiet)
-                    TextField("Имя или @username", text: $query)
+                    TextField("Люди и сообщения", text: $query)
                         .foregroundColor(.ink)
                         .focused($searchFocused)
                         .autocorrectionDisabled()
@@ -284,6 +308,38 @@ struct ChatsView: View {
 private extension View {
     func plainRow() -> some View {
         listRowSeparator(.hidden).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+    }
+}
+
+/// A message with the words that were looked for, from a little before them
+private struct FoundRow: View {
+    @EnvironmentObject var mesh: MeshManager
+    let msg: ChatMessage
+    let words: String
+
+    private var line: Text {
+        guard let hit = msg.text.range(of: words, options: [.caseInsensitive, .diacriticInsensitive]) else { return Text(msg.text).foregroundColor(.quiet) }
+        let far = msg.text.distance(from: msg.text.startIndex, to: hit.lowerBound) > 24
+        let start = far ? msg.text.index(hit.lowerBound, offsetBy: -16) : msg.text.startIndex
+        return Text((far ? "…" : "") + msg.text[start..<hit.lowerBound]).foregroundColor(.quiet)
+            + Text(msg.text[hit]).foregroundColor(.ink).fontWeight(.medium) + Text(msg.text[hit.upperBound...]).foregroundColor(.quiet)
+    }
+
+    var body: some View {
+        let user = mesh.peerUsername(msg.chatId) ?? ""
+        let name = mesh.profiles[user]?.shownName ?? mesh.rooms.first { $0.id == msg.chatId }?.title ?? ""
+        HStack(spacing: 14) {
+            if msg.chatId == MeshManager.savedId { SavedAvatar(size: 46) } else { Avatar(name: name, tone: mesh.tone(user), photo: mesh.profiles[user]?.avatarImageData, size: 46) }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(name).font(.system(size: 17, weight: .medium)).foregroundColor(.ink).lineLimit(1)
+                    Spacer()
+                    Text(When.short(msg.timestamp)).font(.footnote).foregroundColor(.quiet)
+                }
+                line.font(.system(size: 15)).lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 20).padding(.vertical, 8).contentShape(Rectangle())
     }
 }
 

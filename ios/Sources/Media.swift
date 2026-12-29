@@ -216,14 +216,14 @@ extension MeshManager {
         return nil
     }
 
-    func forwardFile(_ msg: ChatMessage, to chatId: String) -> String? {
+    func forwardFile(_ msg: ChatMessage, to chatId: String, named: Bool = true) -> String? {
         guard let local = msg.localFile else { return "Сначала скачай файл" }
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         guard (try? FileManager.default.copyItem(at: local, to: copy)) != nil else { return "На телефоне не хватает места" }
         let size = msg.file.flatMap { f in f.w.flatMap { w in f.h.map { CGSize(width: w, height: $0) } } }
         return sendFile(
             copy, kind: msg.kind ?? "file", name: msg.file?.safeName ?? "Файл", in: chatId, ttl: .off, preview: msg.preview, size: size,
-            duration: msg.duration, forwardedFrom: msg.forwardedFrom ?? (msg.isFromMe ? myName : msg.senderName)
+            duration: msg.duration, forwardedFrom: named ? msg.forwardedFrom ?? (msg.isFromMe ? myName : msg.senderName) : nil
         )
     }
 
@@ -296,7 +296,7 @@ extension MeshManager {
     func message(_ id: String, in chatId: String) -> ChatMessage? { messagesByChat[chatId]?.first { $0.id == id } }
 
     func wantsAutoDownload(_ msg: ChatMessage) -> Bool {
-        (!msg.isFromMe || msg.status.rank >= DeliveryStatus.sent.rank) && msg.ready != true && msg.lost != true && (msg.file.map { $0.size <= FileBox.autoLimit } ?? false)
+        Pref.loadsNow && (!msg.isFromMe || msg.status.rank >= DeliveryStatus.sent.rank) && msg.ready != true && msg.lost != true && (msg.file.map { $0.size <= FileBox.autoLimit } ?? false)
     }
 
     func resumeTransfers() {

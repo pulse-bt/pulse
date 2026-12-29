@@ -94,7 +94,7 @@ class ChatTest {
         assertTrue(main { store.messages[bot]!!.first().status >= Status.SENT })
 
         main { store.sendSticker(bot, 0, 0, null); store.sendSticker(bot, 1, 0, null) }
-        wait("стикер назад") { back("sticker")?.sticker == 1 }
+        wait("стикер назад") { store.messages[bot]!!.any { !it.mine && it.sticker == 1 } } // the bot may answer two in any order
 
         // A sticker of my own goes there and comes back as the same picture
         val photo = android.graphics.Bitmap.createBitmap(900, 600, android.graphics.Bitmap.Config.ARGB_8888)
@@ -240,6 +240,27 @@ class ChatTest {
         screen.swipe(arrayOf(mic, mic, android.graphics.Point(mic.x - 500, mic.y), android.graphics.Point(mic.x - 500, mic.y)), 60)
         Thread.sleep(2_000)
         assertEquals(voices, count())
+        // Without the name of the author, and a message without a sound comes as any other
+        main {
+            val got = back("sticker")!!
+            store.forward(got, ChatStore.SAVED, false)
+            store.forward(got, ChatStore.SAVED)
+            store.sendText(bot, "тихо", 0, null, true)
+        }
+        wait("пересланное") { store.messages[ChatStore.SAVED].orEmpty().takeLast(2).map { it.forwardedFrom } == listOf(null, "Аня") }
+        wait("тихое назад") { store.messages[bot]!!.any { !it.mine && it.text == "тихо" } }
+        // Several messages are chosen by taps
+        screen.wait(Until.findObject(By.text("тихо")), 5_000)!!.longClick()
+        screen.wait(Until.findObject(By.text("Выбрать")), 5_000)!!.click()
+        assertTrue("Нет панели выбора", screen.wait(Until.hasObject(By.text("Выбрано: 1")), 5_000) == true)
+        shot("chosen")
+        tap("Переслать")
+        assertTrue(screen.wait(Until.hasObject(By.text("Имя автора")), 5_000) == true)
+        Thread.sleep(1_000)
+        shot("forward")
+        screen.pressBack()
+        Thread.sleep(1_000)
+        tap("Снять выбор")
         show(ChatStore.SAVED)
         Thread.sleep(2_000)
         shot("saved")

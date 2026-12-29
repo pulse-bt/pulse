@@ -95,6 +95,13 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
     val rooms = store.rooms.filter { if (q.isEmpty()) it.archived == archive else it.user.contains(q) || store.name(it.user).lowercase().contains(q) }
         .sortedWith(compareByDescending<OnlineRoom> { it.pinned }.thenByDescending { it.updated })
 
+    // Words inside the messages
+    val words = query.trim()
+    val found = remember(words, store.rooms.toList()) {
+        if (words.length < 2) emptyList() else store.rooms.flatMap { room -> store.messages[room.user].orEmpty().filter { it.kind != "note" && it.text.contains(words, ignoreCase = true) }.map { room.user to it } }
+            .sortedByDescending { it.second.time }.take(50)
+    }
+
     CompositionLocalProvider(LocalHaze provides haze) {
         Box(Modifier.fillMaxSize()) {
             LazyColumn(
@@ -116,11 +123,13 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
                 }
                 if (q.isNotEmpty()) {
                     val people = store.relay.searchResults.filter { it.username != store.username }
-                    item(key = "people") { if (people.isEmpty() && rooms.isEmpty()) Column(Modifier.fillMaxWidth().padding(top = 70.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    item(key = "people") { if (people.isEmpty() && rooms.isEmpty() && found.isEmpty()) Column(Modifier.fillMaxWidth().padding(top = 70.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Playing("under", 1, null, null, 132.dp)
                         Text("Никого не нашли", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                     } else SectionTitle(if (people.isEmpty()) "Никого не нашли" else "Люди") }
                     items(people, key = { "person:" + it.username }) { person -> PersonRow(person) { onPerson(person.username) } }
+                    if (found.isNotEmpty()) item(key = "messages") { SectionTitle("Сообщения") }
+                    items(found, key = { (chat, msg) -> "message:$chat:${msg.id}" }) { (chat, msg) -> FoundRow(store, chat, msg, words) { store.jump = chat to msg.id; onOpen(chat) } }
                 } else if (store.rooms.none { it.user != ChatStore.SAVED }) {
                     item(key = "empty") {
                         Column(Modifier.fillMaxWidth().padding(top = 90.dp, start = 40.dp, end = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -149,7 +158,7 @@ fun ChatsScreen(store: ChatStore, onOpen: (String) -> Unit, onPerson: (String) -
                             query, { query = it }, Modifier.weight(1f).focusRequester(focus), singleLine = true, cursorBrush = SolidColor(soft.brand),
                             textStyle = LocalTextStyle.current.copy(color = soft.ink, fontSize = 16.sp)
                         ) { field ->
-                            Box { if (query.isEmpty()) Text("Имя или @username", color = soft.quiet, fontSize = 16.sp); field() }
+                            Box { if (query.isEmpty()) Text("Люди и сообщения", color = soft.quiet, fontSize = 16.sp); field() }
                         }
                     }
                     GlassButton("Закрыть поиск", onClick = { searching = false; query = "" }) { Turning("search", true, "Закрыть поиск", it, from = false) }
@@ -252,6 +261,32 @@ private fun ChatRow(store: ChatStore, room: OnlineRoom, onOpen: () -> Unit, onDe
             if (store.rooms.count { it.unread > 0 } > 1) DropdownMenuItem({ Text("Прочитать все") }, { menu = false; store.rooms.filter { it.unread > 0 }.forEach { store.markRead(it.user) } }, leadingIcon = { Icon(Icons.Outlined.DoneAll, null) })
             if (room.user != ChatStore.SAVED) DropdownMenuItem({ Text(if (room.archived) "Вернуть из архива" else "В архив") }, { menu = false; store.archive(room.user, !room.archived) }, leadingIcon = { Icon(Icons.Outlined.Archive, null) })
             DropdownMenuItem({ Text("Удалить", color = soft.danger) }, { menu = false; onDelete() }, leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = soft.danger) })
+        }
+    }
+}
+
+/** A message with the words that were looked for, from a little before them */
+@Composable
+private fun FoundRow(store: ChatStore, chat: String, msg: OnlineMessage, words: String, onClick: () -> Unit) {
+    val soft = LocalSoft.current
+    val at = msg.text.indexOf(words, ignoreCase = true).coerceAtLeast(0)
+    val from = if (at > 24) at - 16 else 0
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        ChatAvatar(store, chat, 46.dp)
+        Column(Modifier.weight(1f)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(store.name(chat), Modifier.weight(1f), fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(When.short(msg.time), color = soft.quiet, fontSize = 13.sp)
+            }
+            Text(buildAnnotatedString {
+                if (from > 0) append("…")
+                append(msg.text.substring(from, at))
+                withStyle(SpanStyle(color = soft.ink, fontWeight = FontWeight.Medium)) { append(msg.text.substring(at, minOf(msg.text.length, at + words.length))) }
+                append(msg.text.substring(minOf(msg.text.length, at + words.length)))
+            }, color = soft.quiet, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

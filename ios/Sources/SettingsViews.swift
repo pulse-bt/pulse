@@ -1,14 +1,27 @@
+import Network
 import SwiftUI
 
 enum Pref {
     static let calls = "pulse_calls_on", background = "pulse_calls_bg", lowBattery = "pulse_calls_low"
     static let hideIP = "pulse_hide_ip", who = "pulse_calls_who", calm = "pulse_calm", lock = "pulse_lock"
     static let letters = "pulse_letters", preview = "pulse_note_text"
+    static let tap = "pulse_tap", loads = "pulse_loads", lockAfter = "pulse_lock_after"
 
     static func register() {
         // Waiting for calls in the background costs battery, so only the person can switch it on
-        UserDefaults.standard.register(defaults: [calls: true, background: false, lowBattery: true, hideIP: false, who: "chats", calm: false, lock: false, letters: "16", preview: true])
+        UserDefaults.standard.register(defaults: [calls: true, background: false, lowBattery: true, hideIP: false, who: "chats", calm: false, lock: false, letters: "16", preview: true, tap: "❤️", loads: "always", lockAfter: "0"])
+        monitor.start(queue: .global(qos: .utility))
     }
+    private static let monitor = NWPathMonitor()
+    /// When files load by themselves: always, wifi, never
+    static var loadsNow: Bool {
+        switch UserDefaults.standard.string(forKey: loads) {
+        case "never": return false
+        case "wifi": return !monitor.currentPath.isExpensive
+        default: return true
+        }
+    }
+    static var lockMinutes: Double { Double(UserDefaults.standard.string(forKey: lockAfter) ?? "") ?? 0 }
     static func on(_ key: String) -> Bool { UserDefaults.standard.bool(forKey: key) }
     static var isCalm: Bool { on(calm) || UIAccessibility.isReduceMotionEnabled }
 }
@@ -27,6 +40,9 @@ struct SettingsView: View {
     @AppStorage("pulse_theme") private var theme = "system"
     @AppStorage(Pref.letters) private var letters = "16"
     @AppStorage(Pref.preview) private var preview = true
+    @AppStorage(Pref.tap) private var tap = "❤️"
+    @AppStorage(Pref.loads) private var loads = "always"
+    @AppStorage(Pref.lockAfter) private var lockAfter = "0"
     @State private var confirmExit = false
     @State private var confirmRestore = false
     @State private var warnBackground = false
@@ -71,6 +87,7 @@ struct SettingsView: View {
                     SwitchRow("Вход по Face ID", "faceid", Binding(get: { lock }, set: { value in
                         Task { if await AppLock.check(value ? "Чтобы включить защиту" : "Чтобы выключить защиту") { lock = value } }
                     }), "Или по коду телефона")
+                    if lock { ChoiceRow("Блокировать", "lock", $lockAfter, [("0", "Сразу"), ("1", "Через минуту"), ("5", "Через 5 минут"), ("60", "Через час")]) }
                     if auth.isAuthenticated {
                         NavigationLink { DevicesView() } label: { LinkRow("Устройства", "laptopcomputer.and.iphone", mesh.deviceCount > 1 ? "\(mesh.deviceCount)" : nil) }
                         NavigationLink { BlockedView() } label: { LinkRow("Заблокированные", "hand.raised") }
@@ -83,6 +100,8 @@ struct SettingsView: View {
                 if auth.isAuthenticated {
                     section("Чаты")
                     CardGroup {
+                        ChoiceRow("Двойное нажатие", "hand.tap", $tap, ["❤️", "👍", "😂", "😮", "😢", "🔥"].map { ($0, $0) } + [("", "Ничего")])
+                        ChoiceRow("Загружать файлы", "arrow.down.circle", $loads, [("always", "Всегда"), ("wifi", "Только по Wi-Fi"), ("never", "По нажатию")])
                         Button { mesh.exportHistoryData().map { auth.uploadEncryptedBackup(historyData: $0) } } label: { CardRow(title: "Сохранить копию чатов", icon: "icloud.and.arrow.up") }
                         Button { confirmRestore = true } label: { CardRow(title: "Восстановить чаты", icon: "icloud.and.arrow.down") }
                     }

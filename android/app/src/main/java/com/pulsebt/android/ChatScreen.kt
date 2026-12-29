@@ -96,6 +96,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.ui.graphics.asImageBitmap
@@ -111,6 +114,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -150,8 +154,10 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
     var text by remember { mutableStateOf(store.rooms.firstOrNull { it.user == user }?.draft ?: "") }
     var replyTo by remember { mutableStateOf<OnlineMessage?>(null) }
     var editing by remember { mutableStateOf<OnlineMessage?>(null) }
-    var forwarding by remember { mutableStateOf<OnlineMessage?>(null) }
-    var deleting by remember { mutableStateOf<OnlineMessage?>(null) }
+    var forwarding by remember { mutableStateOf<List<OnlineMessage>>(emptyList()) }
+    var deleting by remember { mutableStateOf<List<OnlineMessage>>(emptyList()) }
+    var chosen by remember { mutableStateOf<Set<String>>(emptySet()) } // several messages at once
+    val clipboard = LocalClipboardManager.current
     var photo by remember { mutableStateOf<OnlineMessage?>(null) }
     var movie by remember { mutableStateOf<OnlineMessage?>(null) }
     var fileCard by remember { mutableStateOf<OnlineMessage?>(null) }
@@ -173,6 +179,12 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
     var composerHeight by remember { mutableIntStateOf(0) }
 
     val all = store.messages[user].orEmpty()
+    // The line above the first message that was not read when the chat opened
+    val firstNew = remember(user) {
+        val count = store.room(user)?.unread ?: 0
+        if (count == 0) null else all.filter { !it.mine && it.kind != "note" }.takeLast(count).firstOrNull()?.id
+    }
+    val picked = all.filter { it.id in chosen }
     val shown = remember(all, searching, query) {
         (if (searching && query.isNotBlank()) all.filter { it.text.contains(query.trim(), ignoreCase = true) } else all).asReversed()
     }
@@ -196,7 +208,15 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
         val last = all.lastOrNull() ?: return@LaunchedEffect
         val grew = all.size > total
         total = all.size
+        if (store.jump?.first == user) return@LaunchedEffect
         if (last.mine || list.firstVisibleItemIndex < 4) list.animateScrollToItem(0) else if (grew) fresh++
+    }
+    LaunchedEffect(store.jump) {
+        val (chat, id) = store.jump ?: return@LaunchedEffect
+        if (chat != user) return@LaunchedEffect
+        val at = store.messages[user].orEmpty().asReversed().indexOfFirst { it.id == id }
+        if (at >= 0) list.scrollToItem(at)
+        store.jump = null
     }
     val away by remember { derivedStateOf { list.firstVisibleItemIndex > 3 } }
     LaunchedEffect(away) { if (!away) fresh = 0 }
@@ -218,6 +238,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
         when {
             photo != null -> photo = null
             movie != null -> movie = null
+            chosen.isNotEmpty() -> chosen = emptySet()
             stickers -> stickers = false
             searching -> { searching = false; query = "" }
             else -> onBack()
@@ -299,6 +320,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                             if (newDay) {
                                 Text(When.day(msg.time), Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp).background(if (wall.kind == "photo") soft.paper.copy(alpha = 0.8f) else Color.Transparent, CircleShape).padding(horizontal = 12.dp, vertical = 6.dp), color = soft.quiet, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             }
+                            if (msg.id == firstNew) Text("Новые сообщения", Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp).background(soft.card, CircleShape).padding(horizontal = 12.dp, vertical = 6.dp), color = tone.text(), fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             Spacer(Modifier.height(if (!newDay && !sameAuthor(older, msg)) 10.dp else 3.dp))
                             if (msg.kind == "note") {
                                 NoteRow(msg) { store.delete(user, msg, false) }
@@ -307,7 +329,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                             // In a group the face stands by the last message of a row from one person
                             val newer = shown.getOrNull(i - 1)
                             val last = !sameAuthor(newer, msg) || !When.sameDay(newer!!.time, msg.time)
-                            Row(verticalAlignment = Alignment.Bottom) {
+                            Box { Row(if (msg.id in chosen) Modifier.background(tone.wash, RoundedCornerShape(20.dp)) else Modifier, verticalAlignment = Alignment.Bottom) {
                                 if (group != null && !msg.mine) Box(Modifier.padding(end = 8.dp).width(34.dp)) {
                                     if (last) Box(Modifier.clip(CircleShape).clickable(onClickLabel = "Профиль") { onPerson(msg.sender) }.semantics { contentDescription = store.name(msg.sender) }) {
                                         ChatAvatar(store, msg.sender, 34.dp)
@@ -318,8 +340,8 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                                         store, voice, user, msg, tone,
                                         onReply = { replyTo = msg; editing = null; focus.requestFocus() },
                                         onEdit = { editing = msg; replyTo = null; text = msg.text; focus.requestFocus() },
-                                        onForward = { forwarding = msg },
-                                        onDelete = { deleting = msg }, onSelect = { selecting = msg },
+                                        onForward = { forwarding = listOf(msg) },
+                                        onDelete = { deleting = listOf(msg) }, onSelect = { selecting = msg }, onChoose = { chosen = setOf(msg.id) },
                                         onPhoto = { photo = msg },
                                         onCall = call, onUser = { if (it != store.username) onPerson(it) }, group = group != null && !(sameAuthor(older, msg) && !newDay),
                                         onOpen = {
@@ -333,6 +355,9 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                                         }
                                     )
                                 }
+                            }
+                                // While messages are being chosen a tap only chooses
+                                if (chosen.isNotEmpty()) Box(Modifier.matchParentSize().semantics { selected = msg.id in chosen }.clickable(onClickLabel = if (msg.id in chosen) "Снять выбор" else "Выбрать") { chosen = if (msg.id in chosen) chosen - msg.id else chosen + msg.id })
                             }
                         }
                     }
@@ -351,7 +376,18 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
 
             // Header: messages scroll under it
             Column(Modifier.statusBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (picked.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassIcon(Icons.Rounded.Close, "Снять выбор", tone.text()) { chosen = emptySet() }
+                    Row(Modifier.weight(1f).height(46.dp).glass(CircleShape, tone.text()).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Выбрано: ${picked.size}", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                    if (picked.any { it.kind == "text" }) GlassIcon(Icons.Outlined.ContentCopy, "Скопировать", tone.text()) {
+                        clipboard.setText(AnnotatedString(picked.filter { it.kind == "text" }.joinToString("\n") { it.text }))
+                        chosen = emptySet()
+                    }
+                    if (picked.all { store.canForward(it) }) GlassIcon(Icons.AutoMirrored.Outlined.Forward, "Переслать", tone.text()) { forwarding = picked }
+                    GlassIcon(Icons.Outlined.Delete, "Удалить", soft.danger) { deleting = picked }
+                } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlassIcon(Icons.AutoMirrored.Rounded.ArrowBack, "Назад", tone.text(), onBack)
                     Row(
                         Modifier.weight(1f).height(46.dp).glass(CircleShape, tone.text()).clickable(enabled = !saved, onClickLabel = "Профиль", onClick = { if (group != null) showGroup = true else onPerson(user) }).padding(start = 6.dp, end = 14.dp),
@@ -481,19 +517,28 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                     }
                     if (typed && !voice.recording) {
                         val label = if (editing != null) "Сохранить" else "Отправить"
+                        val send = { hush: Boolean ->
+                            val old = editing
+                            if (old != null) store.edit(user, old, text)
+                            else if (photos.isNotEmpty()) {
+                                photos.forEachIndexed { i, jpeg -> store.sendPhoto(user, jpeg, ttl.seconds, if (i == 0) replyTo else null, if (i == 0) text.trim() else "", hush) }
+                                photos = emptyList()
+                            } else store.sendText(user, text, ttl.seconds, replyTo, hush)
+                            editing = null
+                            replyTo = null
+                            text = ""
+                        }
+                        var quietly by remember { mutableStateOf(false) }
                         Box(
-                            Modifier.size(46.dp).clip(CircleShape).background(tone.fill).clickable(onClickLabel = label) {
-                                val old = editing
-                                if (old != null) store.edit(user, old, text)
-                                else if (photos.isNotEmpty()) {
-                                    photos.forEachIndexed { i, jpeg -> store.sendPhoto(user, jpeg, ttl.seconds, if (i == 0) replyTo else null, if (i == 0) text.trim() else "") }
-                                    photos = emptyList()
-                                } else store.sendText(user, text, ttl.seconds, replyTo)
-                                editing = null
-                                replyTo = null
-                                text = ""
-                            }, contentAlignment = Alignment.Center
-                        ) { if (editing != null) Icon(Icons.Rounded.Check, label, Modifier.size(21.dp), tint = Color.White) else Turning("send", true, label, Color.White, 24.dp, from = wasTyped) }
+                            Modifier.size(46.dp).clip(CircleShape).background(tone.fill)
+                                .combinedClickable(onClickLabel = label, onLongClickLabel = "Отправить без звука", onLongClick = { if (editing == null && !saved) quietly = true }) { send(false) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (editing != null) Icon(Icons.Rounded.Check, label, Modifier.size(21.dp), tint = Color.White) else Turning("send", true, label, Color.White, 24.dp, from = wasTyped)
+                            DropdownMenu(quietly, { quietly = false }) {
+                                DropdownMenuItem({ Text("Отправить без звука") }, { quietly = false; send(true) }, leadingIcon = { Icon(Icons.Outlined.NotificationsOff, null) })
+                            }
+                        }
                     } else {
                         Recorder(voice, tone, wasTyped, hold, { stickers = false; voice.stopPlaying(); circling = true }) { clip ->
                             store.sendVoice(user, clip, ttl.seconds, replyTo)
@@ -572,35 +617,58 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
         }
     }) { gallery = false }
     fileCard?.let { FileSheet(store, it) { fileCard = null } }
-    forwarding?.let { msg ->
-        ModalBottomSheet(onDismissRequest = { forwarding = null }, containerColor = soft.paper) {
-            Text("Кому переслать", Modifier.padding(horizontal = 20.dp, vertical = 8.dp), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-            LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
-                itemsIndexed(store.rooms.filter { !store.isBlocked(it.user) }.sortedByDescending { it.updated }, key = { _, r -> r.user }) { _, room ->
-                    Row(
-                        Modifier.fillMaxWidth().clickable { store.forward(msg, room.user); forwarding = null }.padding(horizontal = 20.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        ChatAvatar(store, room.user, 42.dp)
-                        Text(store.name(room.user), fontSize = 17.sp)
-                    }
+    if (forwarding.isNotEmpty()) ForwardSheet(store, forwarding, { forwarding = emptyList() }) { chosen = emptySet() }
+    if (deleting.isNotEmpty()) {
+        val everywhere = deleting.all { it.mine } && !saved || store.isAdmin(user)
+        fun remove(forBoth: Boolean) {
+            deleting.forEach { store.delete(user, it, forBoth) }
+            deleting = emptyList()
+            chosen = emptySet()
+        }
+        AlertDialog(
+            onDismissRequest = { deleting = emptyList() },
+            title = { Text(if (deleting.size == 1) "Удалить сообщение?" else "Удалить выбранные сообщения: ${deleting.size}?") },
+            text = { if (everywhere && group == null) Text("У собеседника тоже исчезнет, если выбрать «У обоих»") },
+            confirmButton = {
+                Row {
+                    TextButton(onClick = { remove(false) }) { Text("У меня", color = soft.danger) }
+                    if (everywhere) TextButton(onClick = { remove(true) }) { Text(if (group != null) "У всех" else "У обоих", color = soft.danger) }
+                }
+            },
+            dismissButton = { TextButton(onClick = { deleting = emptyList() }) { Text("Отмена") } }
+        )
+    }
+}
+
+/** Several messages to several chats */
+@Composable
+private fun ForwardSheet(store: ChatStore, list: List<OnlineMessage>, onClose: () -> Unit, onSent: () -> Unit) {
+    val soft = LocalSoft.current
+    var to by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var named by remember { mutableStateOf(true) }
+    ModalBottomSheet(onDismissRequest = onClose, containerColor = soft.paper) {
+        Text("Кому переслать", Modifier.padding(horizontal = 20.dp, vertical = 8.dp), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        LazyColumn(Modifier.weight(1f, fill = false)) {
+            itemsIndexed(store.rooms.filter { !store.isBlocked(it.user) && !it.left }.sortedByDescending { it.updated }, key = { _, r -> r.user }) { _, room ->
+                val on = room.user in to
+                Row(
+                    Modifier.fillMaxWidth().semantics { selected = on }.clickable { to = if (on) to - room.user else to + room.user }.padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    ChatAvatar(store, room.user, 42.dp)
+                    Text(store.name(room.user), Modifier.weight(1f), fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (on) Icon(Icons.Rounded.Check, null, Modifier.size(22.dp), tint = soft.brand)
                 }
             }
         }
-    }
-    deleting?.let { msg ->
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("Удалить сообщение?") },
-            text = { if (msg.mine && !saved && group == null) Text("У собеседника оно тоже исчезнет, если выбрать «У обоих».") },
-            confirmButton = {
-                Row {
-                    TextButton(onClick = { store.delete(user, msg, false); deleting = null }) { Text("У меня", color = soft.danger) }
-                    if (msg.mine && !saved || store.isAdmin(user)) TextButton(onClick = { store.delete(user, msg, true); deleting = null }) { Text(if (group != null) "У всех" else "У обоих", color = soft.danger) }
-                }
-            },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Отмена") } }
-        )
+        Column(Modifier.padding(horizontal = 20.dp).padding(top = 8.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            CardGroup { SwitchRow("Имя автора", Icons.Outlined.Person, named) { named = it } }
+            BigButton("Переслать", to.isNotEmpty()) {
+                to.forEach { chat -> list.forEach { store.forward(it, chat, named) } }
+                onSent()
+                onClose()
+            }
+        }
     }
 }
 
@@ -845,7 +913,7 @@ private fun sameAuthor(a: OnlineMessage?, b: OnlineMessage) = a != null && a.kin
 @Composable
 private fun Bubble(
     store: ChatStore, voice: Voice, user: String, msg: OnlineMessage, tone: Tone,
-    onReply: () -> Unit, onEdit: () -> Unit, onForward: () -> Unit, onDelete: () -> Unit, onSelect: () -> Unit, onPhoto: () -> Unit, onOpen: () -> Unit, onQuote: (String) -> Unit,
+    onReply: () -> Unit, onEdit: () -> Unit, onForward: () -> Unit, onDelete: () -> Unit, onSelect: () -> Unit, onChoose: () -> Unit, onPhoto: () -> Unit, onOpen: () -> Unit, onQuote: (String) -> Unit,
     onCall: () -> Unit, onUser: (String) -> Unit, group: Boolean
 ) {
     val soft = LocalSoft.current
@@ -859,8 +927,9 @@ private fun Bubble(
     var menu by remember { mutableStateOf(false) }
     var burst by remember { mutableStateOf(false) }
     val love = {
-        burst = msg.reactions["me"] != "❤️" && !Pref.calm
-        store.react(user, msg, "❤️")
+        val emoji = Pref.tap
+        burst = emoji == "❤️" && msg.reactions["me"] != emoji && !Pref.calm
+        store.react(user, msg, emoji)
     }
     var pull by remember { mutableFloatStateOf(0f) }
     val reach = with(LocalDensity.current) { 64.dp.toPx() }
@@ -897,7 +966,7 @@ private fun Bubble(
                             }
                         }, onLongClick = { menu = true }, onLongClickLabel = "Действия с сообщением",
                             // Media opens on the first tap, so there nothing waits for a second one
-                            onDoubleClick = if (msg.kind in listOf("photo", "video", "file", "circle", "call")) null else love)
+                            onDoubleClick = if (msg.kind in listOf("photo", "video", "file", "circle", "call") || Pref.tap.isEmpty()) null else love)
                         .padding(horizontal = if (bare) 2.dp else 13.dp, vertical = if (bare) 2.dp else 9.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -965,7 +1034,8 @@ private fun Bubble(
                         DropdownMenuItem({ Text(if (pinned) "Открепить" else "Закрепить") }, { menu = false; store.pin(user, if (pinned) null else msg) }, leadingIcon = { Icon(Icons.Outlined.PushPin, null) })
                     }
                     if (store.isHere(msg)) DropdownMenuItem({ Text("Поделиться") }, { menu = false; shareFile(context, store, msg) }, leadingIcon = { Icon(Icons.Outlined.Share, null) })
-                    if (msg.ttl == 0 && msg.kind != "call" && (msg.info == null || store.isHere(msg))) DropdownMenuItem({ Text("Переслать") }, { menu = false; onForward() }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Forward, null) })
+                    if (store.canForward(msg)) DropdownMenuItem({ Text("Переслать") }, { menu = false; onForward() }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Forward, null) })
+                    DropdownMenuItem({ Text("Выбрать") }, { menu = false; onChoose() }, leadingIcon = { Icon(Icons.Outlined.CheckCircle, null) })
                     DropdownMenuItem({ Text("Удалить", color = soft.danger) }, { menu = false; onDelete() }, leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = soft.danger) })
                 }
             } }

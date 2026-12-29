@@ -43,6 +43,8 @@ final class MeshManager: NSObject, ObservableObject {
     @Published var typingUntil: [String: Date] = [:]
     @Published var transfers: [String: Double] = [:] // message id: 0...1
     @Published var notice: String?
+    @Published var openRequest: String? // a chat to show, from a notification
+    var jump: String? // a message found by the search, to be shown when its chat opens
     @Published var ownStickers: [URL] = [] // see StickerMaker.swift
     @Published var linkRequest: LinkRequest?
     @Published var deviceCount = max(1, UserDefaults.standard.integer(forKey: "pulse_devices")) { didSet { UserDefaults.standard.set(deviceCount, forKey: "pulse_devices") } }
@@ -332,10 +334,11 @@ final class MeshManager: NSObject, ObservableObject {
 
     // MARK: - Sending Messages
 
-    func sendText(_ text: String, in chatId: String, ttl: TTLOption? = nil, replyTo: ChatMessage? = nil) {
+    func sendText(_ text: String, in chatId: String, ttl: TTLOption? = nil, replyTo: ChatMessage? = nil, hush: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         var msg = onlineMessage(chatId, text: trimmed, ttl: ttl)
+        msg.hush = hush ? true : nil
         msg.replyToId = replyTo?.id
         msg.replyText = replyTo.map { String($0.text.prefix(120)) }
         appendMessage(msg)
@@ -376,9 +379,10 @@ final class MeshManager: NSObject, ObservableObject {
         return resized?.jpegData(compressionQuality: quality) ?? data
     }
 
-    func sendPhoto(_ imageData: Data, in chatId: String, ttl: TTLOption? = nil, replyTo: ChatMessage? = nil, caption: String = "") {
+    func sendPhoto(_ imageData: Data, in chatId: String, ttl: TTLOption? = nil, replyTo: ChatMessage? = nil, caption: String = "", hush: Bool = false) {
         let compressed = compressImage(imageData)
         var msg = onlineMessage(chatId, text: caption.isEmpty ? "Фото" : caption, image: compressed, ttl: ttl)
+        msg.hush = hush ? true : nil
         msg.replyToId = replyTo?.id
         msg.replyText = replyTo.map { String($0.text.prefix(120)) }
         appendMessage(msg)

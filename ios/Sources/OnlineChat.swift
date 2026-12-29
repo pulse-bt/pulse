@@ -24,6 +24,7 @@ struct Envelope: Codable {
     var a: [String]? = nil     // its admins
     var to: String? = nil      // copy for my other devices: the chat, a username or "#group"
     var mid: String? = nil     // ... and the id of the message there
+    var q: Int? = nil          // 1: arrives without a sound
 }
 
 /// Edits, reactions and read marks that still have to reach the server.
@@ -315,6 +316,7 @@ extension MeshManager {
         env.rt = msg.replyText
         env.ttl = msg.ttlSeconds > 0 ? msg.ttlSeconds : nil
         env.fwd = msg.forwardedFrom
+        env.q = msg.hush == true ? 1 : nil
         env.o = msg.options
         env.kp = msg.file != nil && (deviceCount > 1 || peerUsername(msg.chatId).map(Self.isGroupKey) == true) ? 1 : nil
         return env
@@ -535,6 +537,7 @@ extension MeshManager {
             msg.duration = env.dur
             msg.waveform = env.w
             msg.forwardedFrom = env.fwd
+            msg.hush = env.q == 1 ? true : nil
             msg.keep = env.kp == 1 || group ? true : nil
             if known {
                 msg.kind = env.k
@@ -583,7 +586,7 @@ extension MeshManager {
         let calledMe = group && msg.isText && msg.text.lowercased().range(of: "@\(myUsername)(?![a-z0-9_])", options: .regularExpression) != nil
         if !isMuted(key) || calledMe {
             let title = group ? "\(msg.senderName) в «\(i.map { rooms[$0].title } ?? "Группа")»" : msg.senderName
-            voiceAndNotify.sendLocalNotification(title: title, body: Pref.on(Pref.preview) ? msg.text : "Новое сообщение", sound: soundEnabled)
+            voiceAndNotify.sendLocalNotification(title: title, body: Pref.on(Pref.preview) ? msg.text : "Новое сообщение", sound: soundEnabled && msg.hush != true, chat: msg.chatId)
         }
     }
 
@@ -605,6 +608,7 @@ extension MeshManager {
     func markRead(_ chatId: String) {
         guard let i = rooms.firstIndex(where: { $0.id == chatId }), let count = rooms[i].unread, count > 0 else { return }
         rooms[i].unread = 0
+        PushManager.clear(chatId)
         saveHistory()
         let list = (messagesByChat[chatId] ?? []).filter { !$0.isFromMe && $0.kind != "note" }.suffix(count)
         if let user = peerUsername(chatId), !list.isEmpty { sendRead(Array(list), user) }
@@ -634,9 +638,13 @@ extension MeshManager {
         if let user = peerUsername(msg.chatId) { sendControl(Envelope(k: "react", x: next ?? "", r: msg.id), to: user) }
     }
 
-    func forward(_ msg: ChatMessage, to chatId: String) {
+    func canForward(_ msg: ChatMessage) -> Bool {
+        isRich(msg.chatId) && msg.ttlSeconds == 0 && !["call", "note"].contains(msg.kind ?? "") && (msg.file == nil || msg.localFile != nil)
+    }
+
+    func forward(_ msg: ChatMessage, to chatId: String, named: Bool = true) {
         if msg.file != nil {
-            notice = forwardFile(msg, to: chatId)
+            notice = forwardFile(msg, to: chatId, named: named)
             return
         }
         var copy = onlineMessage(chatId, text: msg.text, image: msg.imageData, audio: msg.audioData, ttl: .off)
@@ -645,7 +653,7 @@ extension MeshManager {
         copy.kind = msg.kind
         copy.sticker = msg.sticker
         copy.options = msg.options
-        copy.forwardedFrom = msg.forwardedFrom ?? (msg.isFromMe ? myName : msg.senderName)
+        copy.forwardedFrom = named ? msg.forwardedFrom ?? (msg.isFromMe ? myName : msg.senderName) : nil
         appendMessage(copy)
         transmit(copy)
     }

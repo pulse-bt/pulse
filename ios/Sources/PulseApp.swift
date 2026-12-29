@@ -37,6 +37,15 @@ struct PulseApp: App {
             .onAppear {
                 updater.checkSilently()
                 PushManager.shared.onWake = { mesh.onlineRelay.reconnectIfNeeded() }
+                PushManager.shared.onChoice = { choice in
+                    switch choice {
+                    case .open(let chat): mesh.openRequest = chat
+                    case .read(let chat): mesh.markRead(chat)
+                    case .reply(let chat, let text):
+                        mesh.markRead(chat)
+                        mesh.sendText(text, in: chat, ttl: TTLOption(rawValue: UserDefaults.standard.integer(forKey: "pulse_timer_\(chat)")) ?? .off)
+                    }
+                }
                 mesh.onlineRelay.onSessionEnded = { banned in
                     CallCenter.shared.hangUp()
                     mesh.signOut()
@@ -53,6 +62,7 @@ struct PulseApp: App {
             }
             .onChange(of: scenePhase) { phase in
                 if phase == .active {
+                    lock.back()
                     Task { await lock.unlock() }
                     mesh.onlineRelay.reconnectIfNeeded()
                     PushManager.clearPlaceholders()

@@ -218,6 +218,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        AppLock.back()
         store.foreground = true
         Dust.visible = true
         store.relay.reconnectIfNeeded()

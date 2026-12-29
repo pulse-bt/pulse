@@ -22,6 +22,27 @@ final class PushManager: ObservableObject {
     @Published private(set) var state = State.unknown
     /// Called when a push wakes the app: fetch what is waiting
     var onWake: (() -> Void)?
+    static let category = "message"
+    /// What was chosen in a notification: the chat and, for an answer, its text. Kept until the app is ready
+    enum Choice { case open(String), read(String), reply(String, String) }
+    var onChoice: ((Choice) -> Void)? { didSet { if let run = onChoice { waiting.forEach(run); waiting = [] } } }
+    private var waiting: [Choice] = []
+    func chosen(_ choice: Choice) { if let run = onChoice { run(choice) } else { waiting.append(choice) } }
+
+    static func addActions() {
+        let reply = UNTextInputNotificationAction(identifier: "reply", title: "Ответить", options: [.authenticationRequired], textInputButtonTitle: "Отправить", textInputPlaceholder: "Сообщение")
+        let read = UNNotificationAction(identifier: "read", title: "Прочитано", options: [])
+        UNUserNotificationCenter.current().setNotificationCategories([UNNotificationCategory(identifier: category, actions: [reply, read], intentIdentifiers: [])])
+    }
+
+    /// The chat has been read, its notifications are not needed
+    static func clear(_ chat: String) {
+        let center = UNUserNotificationCenter.current()
+        center.getDeliveredNotifications { list in
+            center.removeDeliveredNotifications(withIdentifiers: list.filter { $0.request.content.threadIdentifier == chat }.map(\.request.identifier))
+        }
+    }
+
     private var token: String?
     private var jwt: String { KeychainHelper.load(key: "pulse_jwt") ?? "" }
 
@@ -91,7 +112,26 @@ final class PushManager: ObservableObject {
     }
 }
 
-final class AppDelegate: NSObject, UIApplicationDelegate {
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        PushManager.addActions()
+        return true
+    }
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
+        guard let chat = response.notification.request.content.userInfo["chat"] as? String else { return done() }
+        DispatchQueue.main.async {
+            switch response.actionIdentifier {
+            case "reply": if let text = (response as? UNTextInputNotificationResponse)?.userText { PushManager.shared.chosen(.reply(chat, text)) }
+            case "read": PushManager.shared.chosen(.read(chat))
+            case UNNotificationDefaultActionIdentifier: PushManager.shared.chosen(.open(chat))
+            default: return done()
+            }
+            PushManager.shared.onWake?()
+            // Time to connect and send
+            DispatchQueue.main.asyncAfter(deadline: .now() + (response.actionIdentifier == UNNotificationDefaultActionIdentifier ? 0 : 10), execute: done)
+        }
+    }
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         PushManager.shared.received(deviceToken)
     }
