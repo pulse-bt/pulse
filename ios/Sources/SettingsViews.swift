@@ -6,10 +6,11 @@ enum Pref {
     static let hideIP = "pulse_hide_ip", who = "pulse_calls_who", calm = "pulse_calm", lock = "pulse_lock"
     static let letters = "pulse_letters", preview = "pulse_note_text"
     static let tap = "pulse_tap", loads = "pulse_loads", lockAfter = "pulse_lock_after"
+    static let unseen = "pulse_hide_seen", cover = "pulse_cover", dense = "pulse_dense", corners = "pulse_corners"
 
     static func register() {
         // Waiting for calls in the background costs battery, so only the person can switch it on
-        UserDefaults.standard.register(defaults: [calls: true, background: false, lowBattery: true, hideIP: false, who: "chats", calm: false, lock: false, letters: "16", preview: true, tap: "❤️", loads: "always", lockAfter: "0"])
+        UserDefaults.standard.register(defaults: [calls: true, background: false, lowBattery: true, hideIP: false, who: "chats", calm: false, lock: false, letters: "16", preview: true, tap: "❤️", loads: "always", lockAfter: "0", corners: "20"])
         monitor.start(queue: .global(qos: .utility))
     }
     private static let monitor = NWPathMonitor()
@@ -40,6 +41,10 @@ struct SettingsView: View {
     @AppStorage("pulse_theme") private var theme = "system"
     @AppStorage(Pref.letters) private var letters = "16"
     @AppStorage(Pref.preview) private var preview = true
+    @AppStorage(Pref.unseen) private var unseen = false
+    @AppStorage(Pref.cover) private var cover = false
+    @AppStorage(Pref.dense) private var dense = false
+    @AppStorage(Pref.corners) private var corners = "20"
     @AppStorage(Pref.tap) private var tap = "❤️"
     @AppStorage(Pref.loads) private var loads = "always"
     @AppStorage(Pref.lockAfter) private var lockAfter = "0"
@@ -56,6 +61,7 @@ struct SettingsView: View {
                 if auth.isAuthenticated {
                     section("Звонки")
                     CardGroup {
+                        NavigationLink { CallsPage() } label: { LinkRow("Список звонков", "clock.arrow.circlepath") }
                         SwitchRow("Принимать звонки", "phone", $calls, film: "call")
                         if calls {
                             SwitchRow("Ждать звонки в фоне", "moon.zzz", Binding(get: { background }, set: { if $0 { warnBackground = true } else { background = false; CallKeeper.shared.refresh() } }), background ? "Включено. Тратит батарею" : "Выключено")
@@ -73,7 +79,9 @@ struct SettingsView: View {
                 CardGroup {
                     ChoiceRow("Тема", "circle.lefthalf.filled", $theme, [("system", "Системная"), ("light", "Светлая"), ("dark", "Тёмная")])
                     ChoiceRow("Размер текста", "textformat.size", $letters, [("14", "Мелкий"), ("16", "Обычный"), ("18", "Крупный"), ("21", "Очень крупный")])
+                    ChoiceRow("Углы сообщений", "app", $corners, [("12", "Прямее"), ("16", "Мягкие"), ("20", "Круглые")])
                     Button { walls = true } label: { LinkRow("Фон чатов", "photo.on.rectangle") }
+                    SwitchRow("Плотный список чатов", "list.dash", $dense)
                     SwitchRow("Меньше движения", "wind", $calm, "Анимации почти выключатся")
                 }
                 section("Уведомления")
@@ -88,7 +96,9 @@ struct SettingsView: View {
                         Task { if await AppLock.check(value ? "Чтобы включить защиту" : "Чтобы выключить защиту") { lock = value } }
                     }), "Или по коду телефона")
                     if lock { ChoiceRow("Блокировать", "lock", $lockAfter, [("0", "Сразу"), ("1", "Через минуту"), ("5", "Через 5 минут"), ("60", "Через час")]) }
+                    SwitchRow("Скрывать чаты", "rectangle.on.rectangle.slash", $cover, "В списке открытых приложений")
                     if auth.isAuthenticated {
+                        SwitchRow("Скрывать время входа", "clock", Binding(get: { unseen }, set: { mesh.hideSeen($0) }), "Все увидят «был(а) недавно»")
                         NavigationLink { DevicesView() } label: { LinkRow("Устройства", "laptopcomputer.and.iphone", mesh.deviceCount > 1 ? "\(mesh.deviceCount)" : nil) }
                         NavigationLink { BlockedView() } label: { LinkRow("Заблокированные", "hand.raised") }
                     }
@@ -102,6 +112,7 @@ struct SettingsView: View {
                     CardGroup {
                         ChoiceRow("Двойное нажатие", "hand.tap", $tap, ["❤️", "👍", "😂", "😮", "😢", "🔥"].map { ($0, $0) } + [("", "Ничего")])
                         ChoiceRow("Загружать файлы", "arrow.down.circle", $loads, [("always", "Всегда"), ("wifi", "Только по Wi-Fi"), ("never", "По нажатию")])
+                        NavigationLink { SizesPage() } label: { LinkRow("Память", "internaldrive") }
                         Button { mesh.exportHistoryData().map { auth.uploadEncryptedBackup(historyData: $0) } } label: { CardRow(title: "Сохранить копию чатов", icon: "icloud.and.arrow.up") }
                         Button { confirmRestore = true } label: { CardRow(title: "Восстановить чаты", icon: "icloud.and.arrow.down") }
                     }
@@ -514,5 +525,74 @@ struct BlockedView: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Calls and storage
+
+struct CallsPage: View {
+    @EnvironmentObject var mesh: MeshManager
+    var body: some View {
+        let list = mesh.messagesByChat.values.joined().filter { $0.kind == "call" }.sorted { $0.timestamp > $1.timestamp }.prefix(100)
+        Page(title: "Звонки") {
+            if list.isEmpty { Text("Здесь появятся звонки").foregroundColor(.quiet).padding(.horizontal, 6) } else {
+                CardGroup { ForEach(Array(list)) { row($0) } }
+            }
+        }
+    }
+
+    private func row(_ msg: ChatMessage) -> some View {
+        let user = mesh.peerUsername(msg.chatId) ?? ""
+        let missed = (msg.duration ?? 0) <= 0 && !msg.isFromMe
+        let when = Calendar.current.isDateInToday(msg.timestamp) ? When.short(msg.timestamp) : "\(When.short(msg.timestamp)) в \(msg.timestamp.formatted(date: .omitted, time: .shortened))"
+        return Button { CallCenter.shared.start(user) } label: {
+            HStack(spacing: 14) {
+                Avatar(name: mesh.displayName(user), tone: mesh.tone(user), photo: mesh.profiles[user]?.avatarImageData, size: 42)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(mesh.displayName(user)).foregroundColor(.ink).lineLimit(1)
+                    Text((missed ? "Пропущенный" : msg.isFromMe ? "Исходящий" : "Входящий") + ", " + when).font(.footnote).foregroundColor(missed ? .danger : .quiet)
+                }
+                Spacer()
+                Image(systemName: "phone").foregroundColor(.brand)
+            }
+            .padding(.horizontal, 18).padding(.vertical, 8).contentShape(Rectangle())
+        }
+        .accessibilityHint("Позвонить")
+    }
+}
+
+struct SizesPage: View {
+    @EnvironmentObject var mesh: MeshManager
+    @State private var dropping: String?
+
+    private func text(_ size: Int) -> String { ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file) }
+
+    var body: some View {
+        let list = mesh.rooms.map { (room: $0, size: mesh.size(of: $0.id)) }.filter { $0.size > 0 }.sorted { $0.size > $1.size }
+        Page(title: "Память") {
+            if list.isEmpty { Text("Файлов на телефоне нет").foregroundColor(.quiet).padding(.horizontal, 6) } else {
+                Text(text(list.reduce(0) { $0 + $1.size })).font(.largeTitle.weight(.semibold)).foregroundColor(.ink).padding(.leading, 6)
+                CardGroup { ForEach(list, id: \.room.id) { row($0.room, $0.size) } }
+            }
+        }
+        .confirmationDialog("Удалить видео и файлы?", isPresented: Binding(get: { dropping != nil }, set: { if !$0 { dropping = nil } }), titleVisibility: .visible) {
+            Button("Удалить", role: .destructive) { dropping.map(mesh.dropFiles) }
+        } message: { Text("Сообщения и фото останутся. Файлы, которых уже нет на сервере, вернуть не получится.") }
+    }
+
+    private func row(_ room: ChatRoom, _ size: Int) -> some View {
+        let user = mesh.peerUsername(room.id) ?? ""
+        let name = mesh.profiles[user]?.shownName ?? room.title
+        return HStack(spacing: 14) {
+            if room.id == MeshManager.savedId { SavedAvatar(size: 38) } else { Avatar(name: name, tone: mesh.tone(user), photo: mesh.profiles[user]?.avatarImageData, size: 38) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).foregroundColor(.ink).lineLimit(1)
+                Text(text(size)).font(.footnote).foregroundColor(.quiet)
+            }
+            Spacer()
+            // Files in "Saved" exist only here
+            if room.id != MeshManager.savedId { Button("Очистить") { dropping = room.id }.foregroundColor(.brand).frame(minHeight: 44) }
+        }
+        .padding(.horizontal, 18).frame(minHeight: 56)
     }
 }

@@ -32,6 +32,8 @@ class RemoteUser(val json: JSONObject) {
     val verified: Boolean = json.optBoolean("verified")
     val online: Boolean = json.optBoolean("is_online")
     val lastSeen: Long = json.optLong("last_seen")
+    /** Only in my own profile */
+    val hidesSeen: Boolean? = if (json.has("hide_seen")) json.optBoolean("hide_seen") else null
     val publicKey: String? = json.str("public_key")
     val color: String? = json.str("color")
     val proto: Int = json.optInt("proto", 1)

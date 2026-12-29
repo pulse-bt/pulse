@@ -499,6 +499,8 @@ extension MeshManager {
             }
         case "pin":
             setPin(env.r, in: chatId)
+        case "clear":
+            if !group { clearChat(chatId: chatId) }
         case "group":
             applyGroup(env, key: key, from: from, own: own)
         case "leave":
@@ -586,7 +588,7 @@ extension MeshManager {
         let calledMe = group && msg.isText && msg.text.lowercased().range(of: "@\(myUsername)(?![a-z0-9_])", options: .regularExpression) != nil
         if !isMuted(key) || calledMe {
             let title = group ? "\(msg.senderName) в «\(i.map { rooms[$0].title } ?? "Группа")»" : msg.senderName
-            voiceAndNotify.sendLocalNotification(title: title, body: Pref.on(Pref.preview) ? msg.text : "Новое сообщение", sound: soundEnabled && msg.hush != true, chat: msg.chatId)
+            voiceAndNotify.sendLocalNotification(title: title, body: Pref.on(Pref.preview) ? Marks.plain(msg.text) : "Новое сообщение", sound: soundEnabled && msg.hush != true, chat: msg.chatId)
         }
     }
 

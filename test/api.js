@@ -220,6 +220,20 @@ const person = async (name) => (await call("GET", "/api/user/" + name)).body;
   assert.equal(again.linked, true);
   assert.deepEqual((await call("GET", "/api/messages/pending?ack=1", null, again.token)).body.map((m) => m.id), ["eva-1", "eva-2"]);
 
+  // --- Hidden presence: others see neither the time nor "online", the person sees the switch
+  const g = live(again.token);
+  await g.next("auth_ok");
+  assert.equal((await person("evaa")).is_online, true);
+  assert.equal((await call("PUT", "/api/profile", { hide_seen: true }, again.token)).status, 200);
+  const presence = async (token) => (await call("GET", "/api/user/evaa", null, token)).body;
+  for (const token of [undefined, boris2]) {
+    const him = await presence(token);
+    assert.deepEqual([him.is_online, him.last_seen, him.hide_seen], [false, 0, undefined]);
+  }
+  assert.deepEqual([(await call("GET", "/api/users/search?q=evaa")).body[0].is_online, (await presence(again.token)).hide_seen], [false, true]);
+  assert.equal((await call("PUT", "/api/profile", { hide_seen: false }, again.token)).status, 200);
+  assert.equal((await person("evaa")).is_online, true);
+
   // --- Bans: admins only, by mailbox; every name is free at once
   const evil = await join("evil"), evilId = await idOf("evil");
   await call("PUT", "/api/aliases", { username: "evil", alias: "evil_two", on: true }, owner);

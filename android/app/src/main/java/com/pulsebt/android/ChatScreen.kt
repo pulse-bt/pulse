@@ -100,6 +100,11 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.FormatStrikethrough
+import androidx.compose.material.icons.outlined.FormatItalic
+import androidx.compose.material.icons.outlined.FormatBold
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.changedToUp
@@ -415,7 +420,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                         if (at >= 0) scope.launch { list.animateScrollToItem(at) }
                     }.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Playing("pin", 1, null, tone.text(), 18.dp)
-                        Text(msg.text, Modifier.weight(1f), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(Marks.plain(msg.text), Modifier.weight(1f), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Box(Modifier.size(44.dp).clickable { store.pin(user, null) }, contentAlignment = Alignment.Center) { Icon(Icons.Rounded.Close, "Открепить", Modifier.size(17.dp), tint = soft.quiet) }
                     }
                 }
@@ -468,7 +473,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                         Icon(if (editing != null) Icons.Outlined.Edit else Icons.AutoMirrored.Outlined.Reply, null, Modifier.size(20.dp), tint = tone.text())
                         Column(Modifier.weight(1f)) {
                             Text(if (editing != null) "Изменение" else if (msg.mine) "Ответ себе" else "Ответ: ${if (group != null) msg.author else store.name(user)}", color = tone.text(), fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            Text(msg.text, color = soft.quiet, fontSize = 13.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(Marks.plain(msg.text), color = soft.quiet, fontSize = 13.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Box(Modifier.size(48.dp).clickable(onClickLabel = "Отмена") {
                             if (editing != null) text = ""
@@ -517,13 +522,14 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                     }
                     if (typed && !voice.recording) {
                         val label = if (editing != null) "Сохранить" else "Отправить"
-                        val send = { hush: Boolean ->
+                        val send = { hush: Boolean, look: Marks.Kind? ->
+                            val body = if (look == null) text else Marks.put(text, look)
                             val old = editing
-                            if (old != null) store.edit(user, old, text)
+                            if (old != null) store.edit(user, old, body)
                             else if (photos.isNotEmpty()) {
-                                photos.forEachIndexed { i, jpeg -> store.sendPhoto(user, jpeg, ttl.seconds, if (i == 0) replyTo else null, if (i == 0) text.trim() else "", hush) }
+                                photos.forEachIndexed { i, jpeg -> store.sendPhoto(user, jpeg, ttl.seconds, if (i == 0) replyTo else null, if (i == 0) body.trim() else "", hush) }
                                 photos = emptyList()
-                            } else store.sendText(user, text, ttl.seconds, replyTo, hush)
+                            } else store.sendText(user, body, ttl.seconds, replyTo, hush)
                             editing = null
                             replyTo = null
                             text = ""
@@ -531,12 +537,21 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                         var quietly by remember { mutableStateOf(false) }
                         Box(
                             Modifier.size(46.dp).clip(CircleShape).background(tone.fill)
-                                .combinedClickable(onClickLabel = label, onLongClickLabel = "Отправить без звука", onLongClick = { if (editing == null && !saved) quietly = true }) { send(false) },
+                                .combinedClickable(onClickLabel = label, onLongClickLabel = "Как отправить", onLongClick = { quietly = true }) { send(false, null) },
                             contentAlignment = Alignment.Center
                         ) {
                             if (editing != null) Icon(Icons.Rounded.Check, label, Modifier.size(21.dp), tint = Color.White) else Turning("send", true, label, Color.White, 24.dp, from = wasTyped)
                             DropdownMenu(quietly, { quietly = false }) {
-                                DropdownMenuItem({ Text("Отправить без звука") }, { quietly = false; send(true) }, leadingIcon = { Icon(Icons.Outlined.NotificationsOff, null) })
+                                if (editing == null && !saved) DropdownMenuItem({ Text("Без звука") }, { quietly = false; send(true, null) }, leadingIcon = { Icon(Icons.Outlined.NotificationsOff, null) })
+                                if (text.isNotBlank()) Marks.Kind.entries.forEach { look ->
+                                    DropdownMenuItem({ Text(look.title) }, { quietly = false; send(false, look) }, leadingIcon = { Icon(when (look) {
+                                        Marks.Kind.BOLD -> Icons.Outlined.FormatBold
+                                        Marks.Kind.ITALIC -> Icons.Outlined.FormatItalic
+                                        Marks.Kind.STRUCK -> Icons.Outlined.FormatStrikethrough
+                                        Marks.Kind.CODE -> Icons.Outlined.Code
+                                        Marks.Kind.HIDDEN -> Icons.Outlined.VisibilityOff
+                                    }, null) })
+                                }
                             }
                         }
                     } else {
@@ -637,6 +652,25 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
             },
             dismissButton = { TextButton(onClick = { deleting = emptyList() }) { Text("Отмена") } }
         )
+    }
+}
+
+/** Something from another app: which chat gets it */
+@Composable
+fun ShareSheet(store: ChatStore, onClose: () -> Unit, onChat: (String) -> Unit) {
+    ModalBottomSheet(onDismissRequest = onClose, containerColor = LocalSoft.current.paper) {
+        Text("Кому отправить", Modifier.padding(horizontal = 20.dp, vertical = 8.dp), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
+            itemsIndexed(store.rooms.filter { !store.isBlocked(it.user) && !it.left }.sortedByDescending { it.updated }, key = { _, r -> r.user }) { _, room ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { onChat(room.user) }.padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    ChatAvatar(store, room.user, 42.dp)
+                    Text(store.name(room.user), fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
     }
 }
 
@@ -956,7 +990,7 @@ private fun Bubble(
         ) {
             CompositionLocalProvider(LocalGap provides if (bare) Color.Unspecified else if (msg.mine) tone.fill else soft.card) { Box {
                 Column(
-                    Modifier.widthIn(max = 300.dp).dusts(msg.id).clip(RoundedCornerShape(if (bare) 4.dp else 20.dp)).background(if (bare) Color.Transparent else if (msg.mine) tone.fill else soft.card)
+                    Modifier.widthIn(max = 300.dp).dusts(msg.id).clip(RoundedCornerShape(if (bare) 4.dp else Pref.corners.toInt().dp)).background(if (bare) Color.Transparent else if (msg.mine) tone.fill else soft.card)
                         .combinedClickable(onClick = {
                             when (msg.kind) {
                                 "photo" -> onPhoto()

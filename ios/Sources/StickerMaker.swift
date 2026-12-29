@@ -206,7 +206,7 @@ extension MeshManager {
         var msg = onlineMessage(chatId, text: "Стикер", image: data, ttl: ttl)
         msg.kind = "sticker"
         msg.replyToId = replyTo?.id
-        msg.replyText = replyTo.map { String($0.text.prefix(120)) }
+        msg.replyText = replyTo.map { String(Marks.plain($0.text).prefix(120)) }
         appendMessage(msg)
         transmit(msg)
     }

@@ -182,7 +182,7 @@ extension MeshManager {
         msg.kind = "sticker"
         msg.sticker = index
         msg.replyToId = replyTo?.id
-        msg.replyText = replyTo.map { String($0.text.prefix(120)) }
+        msg.replyText = replyTo.map { String(Marks.plain($0.text).prefix(120)) }
         appendMessage(msg)
         transmit(msg)
     }
@@ -204,7 +204,7 @@ extension MeshManager {
         msg.duration = duration
         msg.forwardedFrom = forwardedFrom
         msg.replyToId = replyTo?.id
-        msg.replyText = replyTo.map { String($0.text.prefix(120)) }
+        msg.replyText = replyTo.map { String(Marks.plain($0.text).prefix(120)) }
         if chatId == Self.savedId { msg.ready = true } else { msg.expiresAt = nil } // the timer starts when it is sent
         guard let target = msg.fileURL else { return "Не удалось сохранить файл" }
         do {

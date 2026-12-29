@@ -213,10 +213,10 @@ private fun ChatRow(store: ChatStore, room: OnlineRoom, onOpen: () -> Unit, onDe
             Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
                 .background(if (room.unread > 0) tone.wash else Color.Transparent)
                 .combinedClickable(onClick = onOpen, onLongClick = { menu = true }, onLongClickLabel = "Действия с чатом")
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .padding(horizontal = 12.dp, vertical = if (Pref.on(Pref.DENSE)) 4.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            ChatAvatar(store, room.user, online = person?.online == true)
+            ChatAvatar(store, room.user, if (Pref.on(Pref.DENSE)) 42.dp else 52.dp, person?.online == true)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
@@ -236,7 +236,7 @@ private fun ChatRow(store: ChatStore, room: OnlineRoom, onOpen: () -> Unit, onDe
                     Text(
                         buildAnnotatedString {
                             if (!typing && room.draft.isNotEmpty()) withStyle(SpanStyle(color = soft.danger)) { append("Черновик: ") }
-                            append(if (typing) "печатает…" else room.draft.ifEmpty { last?.let { if (ChatStore.isGroup(room.user) && it.kind != "note") "${if (it.mine) "Ты" else store.name(it.sender)}: ${it.text}" else it.text } ?: if (room.user == ChatStore.SAVED) "Видишь только ты" else "Нет сообщений" })
+                            append(if (typing) "печатает…" else room.draft.ifEmpty { last?.let { if (ChatStore.isGroup(room.user) && it.kind != "note") "${if (it.mine) "Ты" else store.name(it.sender)}: ${Marks.plain(it.text)}" else Marks.plain(it.text) } ?: if (room.user == ChatStore.SAVED) "Видишь только ты" else "Нет сообщений" })
                         },
                         Modifier.weight(1f), color = if (typing) tone.text() else soft.quiet, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
@@ -269,7 +269,8 @@ private fun ChatRow(store: ChatStore, room: OnlineRoom, onOpen: () -> Unit, onDe
 @Composable
 private fun FoundRow(store: ChatStore, chat: String, msg: OnlineMessage, words: String, onClick: () -> Unit) {
     val soft = LocalSoft.current
-    val at = msg.text.indexOf(words, ignoreCase = true).coerceAtLeast(0)
+    val text = Marks.plain(msg.text)
+    val at = text.indexOf(words, ignoreCase = true).coerceAtLeast(0)
     val from = if (at > 24) at - 16 else 0
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 8.dp),
@@ -283,9 +284,9 @@ private fun FoundRow(store: ChatStore, chat: String, msg: OnlineMessage, words: 
             }
             Text(buildAnnotatedString {
                 if (from > 0) append("…")
-                append(msg.text.substring(from, at))
-                withStyle(SpanStyle(color = soft.ink, fontWeight = FontWeight.Medium)) { append(msg.text.substring(at, minOf(msg.text.length, at + words.length))) }
-                append(msg.text.substring(minOf(msg.text.length, at + words.length)))
+                append(text.substring(from, at))
+                withStyle(SpanStyle(color = soft.ink, fontWeight = FontWeight.Medium)) { append(text.substring(at, minOf(text.length, at + words.length))) }
+                append(text.substring(minOf(text.length, at + words.length)))
             }, color = soft.quiet, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }

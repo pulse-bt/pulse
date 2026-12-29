@@ -17,6 +17,7 @@ struct RemoteUserProfile: Identifiable, Hashable, Codable {
     var badge: String? = nil      // the one the person chose to show
     var badges: [String]? = nil   // confirmed by the server
     var account_id: String? = nil // only for admins
+    var hide_seen: Bool? = nil    // only in my own profile
 
     var isOnlineNow: Bool { is_online == true }
 

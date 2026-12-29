@@ -304,13 +304,16 @@ struct DoneMark: View {
 // MARK: - Links in texts
 
 enum Links {
-    private static let cache = NSCache<NSString, NSAttributedString>()
+    private final class Box { let text: AttributedString; init(_ text: AttributedString) { self.text = text } }
+    private static let cache = NSCache<NSString, Box>()
     private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
     private static let mention = try? NSRegularExpression(pattern: "(?<![A-Za-z0-9_@./])@([A-Za-z0-9_]{4,32})")
 
-    /// Web addresses and @names become links. Everything else stays exactly as written.
-    static func text(_ text: String) -> AttributedString {
-        if let hit = cache.object(forKey: text as NSString) { return AttributedString(hit) }
+    /// Web addresses and @names become links, the signs of `Marks` become a look. Everything else stays exactly as written.
+    static func text(_ source: String, open: Bool = false) -> AttributedString {
+        let key = (open ? "1" : "0") + source as NSString
+        if let hit = cache.object(forKey: key) { return hit.text }
+        let (text, parts) = Marks.read(source, open: open)
         let result = NSMutableAttributedString(string: text)
         let all = NSRange(location: 0, length: (text as NSString).length)
         func mark(_ range: NSRange, _ url: URL) {
@@ -325,8 +328,57 @@ enum Links {
                   let url = URL(string: "pulse-user:" + (text as NSString).substring(with: match.range(at: 1)).lowercased()) else { return }
             mark(match.range, url)
         }
-        cache.setObject(result, forKey: text as NSString)
-        return AttributedString(result)
+        var ready = AttributedString(result)
+        for part in parts {
+            guard let range = Range(part.range, in: ready) else { continue }
+            switch part.kind {
+            case .bold: ready[range].inlinePresentationIntent = .stronglyEmphasized
+            case .italic: ready[range].inlinePresentationIntent = .emphasized
+            case .struck: ready[range].inlinePresentationIntent = .strikethrough
+            case .code: ready[range].inlinePresentationIntent = .code
+            case .hidden: if !open { ready[range].link = URL(string: "pulse-hidden:") }
+            }
+        }
+        cache.setObject(Box(ready), forKey: key)
+        return ready
+    }
+}
+
+/// **bold**, __italic__, ~~struck~~, `code`, ||hidden||. Older versions show the signs as they are
+enum Marks {
+    enum Kind: Int, CaseIterable {
+        case bold, italic, struck, code, hidden
+        var sign: String { ["**", "__", "~~", "`", "||"][rawValue] }
+        var title: String { ["Жирным", "Курсивом", "Зачёркнутым", "Кодом", "Спойлером"][rawValue] }
+        var icon: String { ["bold", "italic", "strikethrough", "chevron.left.forwardslash.chevron.right", "eye.slash"][rawValue] }
+    }
+    private static let rule = try? NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}_/*~|`])(?:\\*\\*(\\S(?:.*?\\S)?)\\*\\*|__(\\S(?:.*?\\S)?)__|~~(\\S(?:.*?\\S)?)~~|`([^`]+)`|\\|\\|(\\S(?:.*?\\S)?)\\|\\|)(?![\\p{L}\\p{N}_])", options: .dotMatchesLineSeparators)
+
+    static func read(_ text: String, open: Bool = false) -> (text: String, parts: [(range: NSRange, kind: Kind)]) {
+        let source = text as NSString
+        guard source.length <= 4_000, let hits = rule?.matches(in: text, range: NSRange(location: 0, length: source.length)), !hits.isEmpty else { return (text, []) }
+        let out = NSMutableString()
+        var parts: [(range: NSRange, kind: Kind)] = []
+        var at = 0
+        for hit in hits {
+            guard let kind = Kind.allCases.first(where: { hit.range(at: $0.rawValue + 1).location != NSNotFound }) else { continue }
+            out.append(source.substring(with: NSRange(location: at, length: hit.range.location - at)))
+            var inside = source.substring(with: hit.range(at: kind.rawValue + 1))
+            if kind == .hidden, !open { inside = String(inside.map { $0.isWhitespace ? $0 : "░" }) }
+            parts.append((NSRange(location: out.length, length: (inside as NSString).length), kind))
+            out.append(inside)
+            at = hit.range.location + hit.range.length
+        }
+        out.append(source.substring(from: at))
+        return (out as String, parts)
+    }
+
+    /// For lists and notifications, where hidden words stay hidden
+    static func plain(_ text: String) -> String { read(text).text }
+
+    static func put(_ text: String, _ kind: Kind) -> String {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? clean : kind.sign + clean + kind.sign
     }
 }
 

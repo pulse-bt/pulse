@@ -302,8 +302,14 @@ class ChatStore(
         relay.fetchUser(me) { profile, _ -> if (profile != null && me == username) {
             saveExtraNames(profile.extraNames)
             badge = profile.badge
+            profile.hidesSeen?.let { Pref.set(Pref.UNSEEN, it) }
             badges = profile.badges
         } }
+    }
+
+    fun hideSeen(on: Boolean) {
+        Pref.set(Pref.UNSEEN, on)
+        Api.call("PUT", "/api/profile", JSONObject().put("hide_seen", on)) { answer -> if (!answer.ok) { Pref.set(Pref.UNSEEN, !on); say(answer.error!!) } }
     }
 
     fun chooseBadge(next: Badge) = Api.call("PUT", "/api/profile", JSONObject().put("badge", next.key)) { answer ->
@@ -832,7 +838,7 @@ class ChatStore(
     private fun outgoing(kind: String, text: String, ttl: Int, replyTo: OnlineMessage?) = OnlineMessage(
         id = UUID.randomUUID().toString(), mine = true, author = my.name.value, kind = kind, text = text,
         time = System.currentTimeMillis(), status = Status.SENDING, ttl = ttl,
-        replyId = replyTo?.id, replyText = replyTo?.text?.take(120)
+        replyId = replyTo?.id, replyText = replyTo?.text?.let(Marks::plain)?.take(120)
     )
 
     private fun storeMedia(id: String, data: ByteArray, then: () -> Unit) {
@@ -1243,6 +1249,7 @@ class ChatStore(
             "react" -> { env.str("x")?.let { if (ref != null) Reacted.now(ref, who, it) }; change(ref, key, null) { it.copy(reactions = merged(it.reactions, who, env.str("x"))) } }
             "vote" -> change(ref, key, null) { it.copy(votes = env.optInt("s", -1).let { s -> if (s in it.options.indices) it.votes + (who to s) else it.votes - who }) }
             "pin" -> editRoom(key) { it.copy(pinnedId = ref) }
+            "clear" -> if (!group) clear(key)
             "group" -> if (group) applyGroup(env, key, from, own)
             "leave" -> if (group) { if (own) editRoom(key) { it.copy(left = true) } else memberLeft(from, key) }
             "renamed" -> if (group) env.str("x")?.let { memberRenamed(it, from, key) }
@@ -1314,14 +1321,14 @@ class ChatStore(
         }
     }
 
-    private fun notify(user: String, title: String, text: String, hush: Boolean) {
+    private fun notify(user: String, title: String, text: String, hush: Boolean = false) {
         val intent = Intent(app, MainActivity::class.java).putExtra("chat", user).setAction("chat:$user")
         val tap = PendingIntent.getActivity(app, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val shown = if (Pref.on(Pref.PREVIEW)) text else "Новое сообщение"
+        val shown = if (Pref.on(Pref.PREVIEW)) Marks.plain(text) else "Новое сообщение"
         // The last unread ones together, not only the newest
         val lines = messages[user].orEmpty().takeLast(room(user)?.unread?.coerceIn(1, 6) ?: 1).filter { !it.mine && it.kind != "note" }
         val style = NotificationCompat.InboxStyle()
-        if (Pref.on(Pref.PREVIEW) && lines.size > 1) lines.forEach { style.addLine(if (isGroup(user)) "${name(it.sender)}: ${it.text}" else it.text) } else style.addLine(shown)
+        if (Pref.on(Pref.PREVIEW) && lines.size > 1) lines.forEach { style.addLine(if (isGroup(user)) "${name(it.sender)}: ${Marks.plain(it.text)}" else Marks.plain(it.text)) } else style.addLine(shown)
         fun act(what: String, flag: Int) = PendingIntent.getBroadcast(
             app, 0, Intent(app, NoteReceiver::class.java).setAction("$what:$user").putExtra("chat", user), PendingIntent.FLAG_UPDATE_CURRENT or (if (flag == 0) PendingIntent.FLAG_IMMUTABLE else flag)
         )
@@ -1399,6 +1406,42 @@ class ChatStore(
     fun setDraft(user: String, text: String) {
         editRoom(user) { it.copy(draft = if (text.isBlank()) "" else text) }
         save()
+    }
+
+    /** [forBoth]: also on the phone of the other person */
+    fun clear(user: String, forBoth: Boolean) {
+        clear(user)
+        if (forBoth && user != SAVED && !isGroup(user)) control(user, JSONObject().put("k", "clear"))
+    }
+
+    /** What the files of each chat take on this phone, the largest first */
+    fun sizes(done: (List<Pair<String, Long>>) -> Unit) {
+        val all = messages.mapValues { (_, list) -> list.map { it.id } }
+        io.execute {
+            val sums = all.map { (user, ids) -> user to ids.sumOf { mediaFile(it).length() } }.filter { it.second > 0 }.sortedByDescending { it.second }
+            main.post { done(sums) }
+        }
+    }
+
+    /** Videos, circles and files that came from the server. They can be loaded again while the server keeps them */
+    fun dropFiles(user: String, done: () -> Unit) {
+        val ids = messages[user].orEmpty().filter { it.info != null && it.ready && it.status != Status.SENDING }.map { it.id }
+        io.execute { ids.forEach { mediaFile(it).delete() }; main.post { save(); done() } }
+    }
+
+    /** What another app gave to Pulse */
+    fun share(user: String, text: String, uris: List<Uri>) {
+        if (refused(user)) return
+        open(user)
+        if (text.isNotBlank()) sendText(user, text, 0, null)
+        uris.forEach { uri ->
+            val type = app.contentResolver.getType(uri) ?: ""
+            when {
+                type.startsWith("image/") -> prepare { Pictures.forMessage(app, uri)?.let { sendPhoto(user, it, 0) } ?: say("Не удалось открыть фото") }
+                type.startsWith("video/") -> sendVideo(user, uri, 0, null)
+                else -> sendDocument(user, uri, 0, null)
+            }
+        }
     }
 
     fun clear(user: String) {

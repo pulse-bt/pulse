@@ -354,12 +354,12 @@ struct ChatView: View {
             Button(action: show) {
                 HStack(spacing: 10) {
                     MotionIcon(name: "pin", play: .once(pins), tint: tone.text, size: 18)
-                    Text(msg.text).font(.subheadline).foregroundColor(.ink).lineLimit(1)
+                    Text(Marks.plain(msg.text)).font(.subheadline).foregroundColor(.ink).lineLimit(1)
                     Spacer(minLength: 0)
                 }
                 .frame(height: 44).contentShape(Rectangle())
             }
-            .accessibilityLabel("Закреплено: \(msg.text)")
+            .accessibilityLabel("Закреплено: \(Marks.plain(msg.text))")
             Button { mesh.pin(nil, in: chatId) } label: { Image(systemName: "xmark").font(.footnote).foregroundColor(.quiet).frame(width: 40, height: 44) }.accessibilityLabel("Открепить")
         }
         .buttonStyle(.plain).padding(.leading, 16).padding(.trailing, 4).glass(Capsule()).padding(.horizontal, 12).padding(.bottom, 6)
@@ -432,7 +432,7 @@ struct ChatView: View {
                     Image(systemName: editing != nil ? "pencil" : "arrowshape.turn.up.left").foregroundColor(tone.text)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(editing != nil ? "Изменение" : msg.isFromMe ? "Ответ себе" : "Ответ: \(group == nil ? title : msg.senderName)").font(.footnote.weight(.semibold)).foregroundColor(tone.text)
-                        Text(msg.text).font(.footnote).foregroundColor(.quiet).lineLimit(1)
+                        Text(Marks.plain(msg.text)).font(.footnote).foregroundColor(.quiet).lineLimit(1)
                     }
                     Spacer()
                     Button {
@@ -505,7 +505,12 @@ struct ChatView: View {
                 }
                 if canSend && !mesh.voiceAndNotify.isRecording {
                     Button { send() } label: { SendIcon(tone: tone, arrow: true, from: wasTyped, check: editing != nil) }
-                        .contextMenu { if editing == nil, !saved { Button { send(hush: true) } label: { Label("Отправить без звука", systemImage: "bell.slash") } } }
+                        .contextMenu {
+                            if editing == nil, !saved { Button { send(hush: true) } label: { Label("Без звука", systemImage: "bell.slash") } }
+                            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                ForEach(Marks.Kind.allCases, id: \.self) { look in Button { text = Marks.put(text, look); send() } label: { Label(look.title, systemImage: look.icon) } }
+                            }
+                        }
                         .buttonStyle(.plain).accessibilityLabel(editing != nil ? "Сохранить" : "Отправить")
                 } else {
                     VoiceRecorder(voice: mesh.voiceAndNotify, tone: tone, fromArrow: wasTyped, hold: hold, onCircle: {
@@ -868,6 +873,9 @@ struct Bubble: View {
     private var saved: Bool { msg.chatId == MeshManager.savedId }
     @AppStorage(Pref.letters) private var letters = "16"
     @AppStorage(Pref.tap) private var tap = "❤️"
+    @AppStorage(Pref.corners) private var corners = "20"
+    @State private var opened = false // the hidden words
+    @Environment(\.openURL) private var openURL
     private var bare: Bool { msg.kind == "sticker" || msg.kind == "circle" || msg.isLargeEmoji }
 
     var body: some View {
@@ -932,7 +940,11 @@ struct Bubble: View {
     private var bubble: some View {
         content
             .padding(.horizontal, bare ? 2 : 13).padding(.vertical, bare ? 2 : 9)
-            .background(bare ? Color.clear : msg.isFromMe ? tone.fill : Color.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .environment(\.openURL, OpenURLAction { url in
+                if url.scheme == "pulse-hidden" { opened = true } else { openURL(url) }
+                return .handled
+            })
+            .background(bare ? Color.clear : msg.isFromMe ? tone.fill : Color.card, in: RoundedRectangle(cornerRadius: CGFloat(Double(corners) ?? 20), style: .continuous))
             .environment(\.gap, bare ? .paper : msg.isFromMe ? tone.fill : .card).environment(\.snapshot, still != nil)
     }
 
@@ -982,7 +994,7 @@ struct Bubble: View {
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
                 .buttonStyle(.plain).background { Spot(id: "photo-" + msg.id) }.padding(.horizontal, -7).padding(.top, -3).accessibilityLabel("Открыть фото")
-                if let caption = msg.caption { Text(Links.text(caption)).font(.system(size: 16)).foregroundColor(main).tint(msg.isFromMe ? .white : tone.text).frame(width: 222, alignment: .leading) }
+                if let caption = msg.caption { Text(Links.text(caption, open: opened)).font(.system(size: 16)).foregroundColor(main).tint(msg.isFromMe ? .white : tone.text).frame(width: 222, alignment: .leading) }
                 footer.frame(maxWidth: .infinity, alignment: .trailing).frame(width: 222)
             } else if let audio = msg.audioData {
                 voice(audio)
@@ -1064,8 +1076,8 @@ struct Bubble: View {
                 VStack(alignment: .trailing, spacing: 2) { Text(msg.text).font(.system(size: 48)); footer }
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .lastTextBaseline, spacing: 10) { Text(Links.text(msg.text)).lineLimit(1); footer }
-                    VStack(alignment: .trailing, spacing: 2) { Text(Links.text(msg.text)).frame(maxWidth: .infinity, alignment: .leading); footer }
+                    HStack(alignment: .lastTextBaseline, spacing: 10) { Text(Links.text(msg.text, open: opened)).lineLimit(1); footer }
+                    VStack(alignment: .trailing, spacing: 2) { Text(Links.text(msg.text, open: opened)).frame(maxWidth: .infinity, alignment: .leading); footer }
                 }
                 .font(.system(size: CGFloat(Double(letters) ?? 16))).foregroundColor(main).tint(msg.isFromMe ? .white : tone.text)
             }

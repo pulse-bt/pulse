@@ -10,6 +10,7 @@ struct PulseApp: App {
     @StateObject private var lock = AppLock()
     @ObservedObject private var calls = CallCenter.shared
     @AppStorage("pulse_theme") private var theme = "system"
+    @AppStorage(Pref.cover) private var cover = false
 
     init() { Pref.register() }
 
@@ -28,6 +29,7 @@ struct PulseApp: App {
             }
             .overlay { if calls.stage != .idle, !calls.minimised, !(calls.stage == .incoming && calls.systemShowsIncoming) { CallView().transition(.opacity) } }
             .animation(.easeOut(duration: 0.2), value: calls.stage == .idle || calls.minimised)
+            .overlay { if cover, scenePhase != .active { Color.paper.ignoresSafeArea() } }
             .overlay { if lock.isLocked && !calls.isBusy { LockView(lock: lock) } }
             .sheet(item: $mesh.linkRequest) { LetInSheet(request: $0).environmentObject(mesh) }
             .environmentObject(mesh)

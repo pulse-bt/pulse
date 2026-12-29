@@ -81,6 +81,7 @@ class MainActivity : ComponentActivity() {
     private val store get() = pulse.store
     private val openChat = mutableStateOf<String?>(null)
     private val answerCall = mutableStateOf(false)
+    private val shared = mutableStateOf<Pair<String, List<android.net.Uri>>?>(null)
     private val version by lazy { packageManager.getPackageInfo(packageName, 0).versionName ?: "" }
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -102,6 +103,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             openChat.value = intent.getStringExtra("chat")
             answerCall.value = intent.action == "call:answer"
+            takeShared(intent)
             if (Build.VERSION.SDK_INT >= 33) permissions.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
@@ -113,6 +115,11 @@ class MainActivity : ComponentActivity() {
                 val clear = android.graphics.Color.TRANSPARENT
                 val bars = if (dark) SystemBarStyle.dark(clear) else SystemBarStyle.light(clear, clear)
                 enableEdgeToEdge(bars, bars)
+            }
+            val secret = Pref.on(Pref.SECRET)
+            LaunchedEffect(secret) {
+                val flag = android.view.WindowManager.LayoutParams.FLAG_SECURE
+                if (secret) window.addFlags(flag) else window.clearFlags(flag)
             }
             PulseTheme(dark) {
                 Box(Modifier.fillMaxSize().background(LocalSoft.current.paper)) {
@@ -188,6 +195,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        shared.value?.let { (text, uris) ->
+            if (!AppLock.locked) ShareSheet(store, { shared.value = null }) { user ->
+                shared.value = null
+                store.share(user, text, uris)
+                open(user)
+            }
+        }
         person?.let { user -> PersonSheet(store, user, onMessage = { open(user) }, onClose = { person = null }) }
     }
 
@@ -210,10 +224,25 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         if (intent.action == "call:answer") answerCall.value = true
         if (intent.action?.startsWith("call") == true) Calls.minimised = false
+        takeShared(intent)
         intent.getStringExtra("chat")?.let {
             store.open(it)
             openChat.value = it
         }
+    }
+
+    /** Text and files from the "Share" menu of another app */
+    @Suppress("DEPRECATION")
+    private fun takeShared(intent: Intent) {
+        val uris = when (intent.action) {
+            Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM))
+            Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<android.net.Uri>(Intent.EXTRA_STREAM).orEmpty()
+            else -> return
+        }
+        // Only what the other app really offers: a path could point at the files of Pulse itself
+        val safe = uris.filter { it.scheme == "content" && it.authority?.startsWith(packageName) != true }.take(10)
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty().take(10_000)
+        if (safe.isNotEmpty() || text.isNotBlank()) shared.value = text to safe
     }
 
     override fun onStart() {

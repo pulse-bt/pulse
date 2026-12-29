@@ -1,3 +1,4 @@
+import CryptoKit
 import AVFoundation
 import CallKit
 import SwiftUI
@@ -88,6 +89,7 @@ final class CallCenter: NSObject, ObservableObject {
     @Published private(set) var stage = Stage.idle
     @Published private(set) var user = ""
     @Published private(set) var since: Date?
+    @Published private(set) var marks = "" // see `marks(_:_:)`
     @Published var minimised = false
     @Published private(set) var isMuted = false
     @Published private(set) var isLoud = false
@@ -334,6 +336,19 @@ final class CallCenter: NSObject, ObservableObject {
                 }
             }
         }
+    }
+
+    private static let pictures = "🐳 🦊 🐼 🐸 🦁 🐙 🦋 🐢 🐝 🦄 🐧 🦉 🐬 🦔 🐌 🦀 🍋 🍒 🍉 🍓 🍍 🥝 🍇 🥕 🌽 🍄 🥐 🧀 🍩 🍪 🍦 🎂 🚀 🚲 🚂 🚁 🛶 🎈 🎁 🎸 🎺 🥁 🎯 🎲 🧩 🏀 🎾 🏆 🌵 🌻 🌙 🌈 🌊 🔔 🔑 💎 🔭 🧲 💡 📎 🧭 ⏰ 🧦 🎩".components(separatedBy: " ")
+
+    /// Four pictures made from the keys of both sides. The same on both phones: nobody stands in between
+    static func marks(_ one: String?, _ two: String?) -> String {
+        let prints = [one, two].compactMap { sdp -> String? in
+            guard let sdp = sdp, let hit = sdp.range(of: "a=fingerprint:\\S+ [0-9A-Fa-f:]+", options: .regularExpression) else { return nil }
+            return sdp[hit].components(separatedBy: " ").last?.uppercased()
+        }.sorted()
+        guard prints.count == 2 else { return "" }
+        let hash = Array(SHA256.hash(data: Data(prints.joined(separator: "|").utf8)))
+        return (0..<4).map { pictures[Int(hash[$0]) % 64] }.joined(separator: " ")
     }
 
     private func makeOffer() {
@@ -603,6 +618,7 @@ extension CallCenter: RTCPeerConnectionDelegate {
                 self.timeout?.cancel()
                 self.stage = .live
                 self.since = Date()
+                self.marks = Self.marks(peerConnection.localDescription?.sdp, peerConnection.remoteDescription?.sdp)
                 if self.usesCallKit, self.outgoing { self.provider.reportOutgoingCall(with: self.uuid, connectedAt: Date()) }
                 if self.cameraOn { self.send(CallSignal(t: "cam", on: true)) }
             case .disconnected: self.weak = true
@@ -673,6 +689,10 @@ struct CallView: View {
                     Text(profile?.shownName ?? "@\(call.user)").font(.system(size: video ? 17 : 32, weight: .semibold)).lineLimit(1).padding(.horizontal, video ? 52 : 0)
                     Group { if let since = call.since { CallTimer(since: since, note: video ? nil : "зашифрован") } else { Text(status) } }
                         .font(video ? .subheadline : .body).opacity(0.85)
+                    if !video, call.since != nil, !call.marks.isEmpty {
+                        Text(call.marks).font(.system(size: 24)).padding(.top, 10)
+                        Text("Сравните голосом: одинаковые, значит никто не подслушивает").font(.footnote).multilineTextAlignment(.center).opacity(0.85).frame(maxWidth: 280)
+                    }
                     if call.weak { Text("Плохая связь").font(video ? .footnote : .subheadline).opacity(0.85) }
                     if call.isMuted && !video { note("Микрофон выключен, тебя не слышно") }
                     Spacer().allowsHitTesting(false)

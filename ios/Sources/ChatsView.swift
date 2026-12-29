@@ -318,11 +318,12 @@ private struct FoundRow: View {
     let words: String
 
     private var line: Text {
-        guard let hit = msg.text.range(of: words, options: [.caseInsensitive, .diacriticInsensitive]) else { return Text(msg.text).foregroundColor(.quiet) }
-        let far = msg.text.distance(from: msg.text.startIndex, to: hit.lowerBound) > 24
-        let start = far ? msg.text.index(hit.lowerBound, offsetBy: -16) : msg.text.startIndex
-        return Text((far ? "…" : "") + msg.text[start..<hit.lowerBound]).foregroundColor(.quiet)
-            + Text(msg.text[hit]).foregroundColor(.ink).fontWeight(.medium) + Text(msg.text[hit.upperBound...]).foregroundColor(.quiet)
+        let shown = Marks.plain(msg.text)
+        guard let hit = shown.range(of: words, options: [.caseInsensitive, .diacriticInsensitive]) else { return Text(shown).foregroundColor(.quiet) }
+        let far = shown.distance(from: shown.startIndex, to: hit.lowerBound) > 24
+        let start = far ? shown.index(hit.lowerBound, offsetBy: -16) : shown.startIndex
+        return Text((far ? "…" : "") + shown[start..<hit.lowerBound]).foregroundColor(.quiet)
+            + Text(shown[hit]).foregroundColor(.ink).fontWeight(.medium) + Text(shown[hit.upperBound...]).foregroundColor(.quiet)
     }
 
     var body: some View {
@@ -345,6 +346,7 @@ private struct FoundRow: View {
 
 struct ChatRow: View {
     @EnvironmentObject var mesh: MeshManager
+    @AppStorage(Pref.dense) private var dense = false
     let room: ChatRoom
 
     var body: some View {
@@ -354,8 +356,8 @@ struct ChatRow: View {
         let unread = room.unread ?? 0
         let last = mesh.messagesByChat[room.id]?.last
         HStack(spacing: 14) {
-            if room.id == MeshManager.savedId { SavedAvatar() } else {
-                Avatar(name: profile?.shownName ?? room.title, tone: tone, photo: profile?.avatarImageData, isOnline: profile?.isOnlineNow ?? false)
+            if room.id == MeshManager.savedId { SavedAvatar(size: dense ? 42 : 52) } else {
+                Avatar(name: profile?.shownName ?? room.title, tone: tone, photo: profile?.avatarImageData, size: dense ? 42 : 52, isOnline: profile?.isOnlineNow ?? false)
             }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
@@ -386,7 +388,7 @@ struct ChatRow: View {
                 }
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 11)
+        .padding(.horizontal, 12).padding(.vertical, dense ? 4 : 11)
         .background(unread > 0 ? tone.wash : .clear, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .padding(.horizontal, 8).padding(.vertical, 1)
         .contentShape(Rectangle())
@@ -398,9 +400,9 @@ struct ChatRow: View {
             return Text("Черновик: ").foregroundColor(.danger) + Text(draft).foregroundColor(.quiet)
         }
         if let last = last, let user = user, MeshManager.isGroupKey(user), last.kind != "note" {
-            return Text(last.isFromMe ? "Ты: " : "\(last.senderName): ").foregroundColor(.ink) + Text(last.text).foregroundColor(.quiet)
+            return Text(last.isFromMe ? "Ты: " : "\(last.senderName): ").foregroundColor(.ink) + Text(Marks.plain(last.text)).foregroundColor(.quiet)
         }
-        return Text(last?.text ?? (room.id == MeshManager.savedId ? "Видишь только ты" : "Нет сообщений")).foregroundColor(.quiet)
+        return Text((last?.text).map(Marks.plain) ?? (room.id == MeshManager.savedId ? "Видишь только ты" : "Нет сообщений")).foregroundColor(.quiet)
     }
 }
 

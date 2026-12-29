@@ -554,13 +554,17 @@ function sendJson(res, status, obj) {
 
 // Badges come only from here, so an app cannot invent one for itself
 // The account id is shown only to the people with admin access
-function publicProfile({ id, access, ...u }, viewer) {
+function publicProfile({ id, access, hide_seen, ...u }, viewer) {
+  const own = !!viewer && viewer.id === id;
+  const hidden = hide_seen && !own;
   const verified = roleOf(JWT_SECRET, id, access) === "owner";
   const badges = [...(verified ? ["owner"] : []), ...u.badges];
   return {
     ...u, ...(viewer && viewer.role && viewer.linked ? { account_id: id } : {}), verified, badges, badge: badges.includes(u.badge) ? u.badge : badges[0] || "",
-    is_online: liveSockets(u.username).length > 0,
-    last_seen: Number(u.last_seen || 0)
+    // 0 reads as "recently" in every version of the app
+    is_online: !hidden && liveSockets(u.username).length > 0,
+    last_seen: hidden ? 0 : Number(u.last_seen || 0),
+    ...(own ? { hide_seen } : {})
   };
 }
 
@@ -631,6 +635,7 @@ async function initDB() {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS tokens_after BIGINT DEFAULT 0;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS legacy_seen BIGINT DEFAULT 0;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS badge TEXT DEFAULT '';
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS hide_seen BOOLEAN NOT NULL DEFAULT FALSE;
     ALTER TABLE push_tokens ADD COLUMN IF NOT EXISTS session TEXT NOT NULL DEFAULT '';
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY,
@@ -856,7 +861,7 @@ const server = http.createServer(async (req, res) => {
       const qStr = (url.searchParams.get("q") || "").trim().replace(/^@/, "").toLowerCase();
       if (!qStr) return sendJson(res, 200, []);
       const q = await pool.query(
-        `SELECT DISTINCT u.id, u.username, u.display_name, u.bio, u.avatar, u.avatar_photo, (SELECT w.role || ':' || w.seal FROM admins w WHERE w.user_id = u.id) AS access, u.last_seen, u.public_key, u.color, u.proto, u.badge,
+        `SELECT DISTINCT u.id, u.username, u.display_name, u.bio, u.avatar, u.avatar_photo, (SELECT w.role || ':' || w.seal FROM admins w WHERE w.user_id = u.id) AS access, u.last_seen, u.hide_seen, u.public_key, u.color, u.proto, u.badge,
           COALESCE((SELECT array_agg(b.badge ORDER BY b.created_at) FROM user_badges b WHERE b.user_id = u.id), ARRAY[]::TEXT[]) AS badges,
           COALESCE((SELECT array_agg(a.alias ORDER BY a.alias) FROM user_aliases a WHERE a.owner_id = u.id), ARRAY[]::TEXT[]) AS extra_usernames
          FROM users u
@@ -877,7 +882,7 @@ const server = http.createServer(async (req, res) => {
       const uname = cleanName(decodeURIComponent(url.pathname.slice("/api/user/".length)));
       const targetUser = (await resolveUser(uname)) || uname;
       const q = await pool.query(
-        `SELECT u.id, u.username, u.display_name, u.bio, u.avatar, u.avatar_photo, (SELECT w.role || ':' || w.seal FROM admins w WHERE w.user_id = u.id) AS access, u.public_key, u.last_seen, u.color, u.proto, u.badge,
+        `SELECT u.id, u.username, u.display_name, u.bio, u.avatar, u.avatar_photo, (SELECT w.role || ':' || w.seal FROM admins w WHERE w.user_id = u.id) AS access, u.public_key, u.last_seen, u.hide_seen, u.color, u.proto, u.badge,
           COALESCE((SELECT array_agg(b.badge ORDER BY b.created_at) FROM user_badges b WHERE b.user_id = u.id), ARRAY[]::TEXT[]) AS badges,
           COALESCE((SELECT array_agg(a.alias ORDER BY a.alias) FROM user_aliases a WHERE a.owner_id = u.id), ARRAY[]::TEXT[]) AS extra_usernames
          FROM users u WHERE u.username = $1`,
@@ -905,6 +910,7 @@ const server = http.createServer(async (req, res) => {
         await pool.query("UPDATE users SET public_key = $1 WHERE id = $2", [body.public_key, session.id]);
       }
       if (typeof body.badge === "string") await pool.query("UPDATE users SET badge = $1 WHERE id = $2", [short(body.badge, 16), session.id]);
+      if (typeof body.hide_seen === "boolean") await pool.query("UPDATE users SET hide_seen = $1 WHERE id = $2", [body.hide_seen, session.id]);
       if (body.display_name === undefined && !body.username) return sendJson(res, 200, { ok: true });
       const newUsername = body.username ? String(body.username).trim().replace(/^@/, "").toLowerCase() : null;
       const avatarPhoto = typeof body.avatar_photo === "string" ? body.avatar_photo : null;

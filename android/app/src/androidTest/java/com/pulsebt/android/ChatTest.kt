@@ -436,5 +436,19 @@ class ChatTest {
         assertTrue("Заблокированный дописался", main { store.messages.values.flatten().none { !it.mine && it.text == "/имя echobot3" } })
         main { store.setBlocked("echobot3", false) }
         assertTrue(main { !store.isBlocked("echobot2") && !store.isBlocked("echobot3") })
+
+        // Clearing for both comes back from the bot and wipes what was written after it
+        main { store.sendText("echobot3", "**важное** и ||тайна||", 0, null) }
+        wait("ответ перед очисткой") { store.messages["echobot3"].orEmpty().any { !it.mine && it.text.startsWith("**важное") } }
+        show("echobot3")
+        assertTrue("Разметка не показана", screen.wait(Until.hasObject(By.text("важное и ░░░░░")), 10_000) == true)
+        shot("marks")
+        main { store.clear("echobot3", true); store.sendText("echobot3", "исчезнет", 0, null) }
+        wait("очистка у обоих") { store.messages["echobot3"].orEmpty().none { it.mine } }
+
+        assertEquals("важное и ░░░░░ ░░░", Marks.plain("**важное** и ||тайна тут||"))
+        assertEquals("тайна", Marks.read("||тайна||", true).first)
+        assertEquals("a__b__c 2**3**4 https://x.ru/__a__", Marks.plain("a__b__c 2**3**4 https://x.ru/__a__"))
+        assertEquals("🧲 🐬 🍉 🌙", Calls.marksOf("x\r\na=fingerprint:sha-256 bb:02\r\n", "a=fingerprint:sha-256 AA:01"))
     }
 }

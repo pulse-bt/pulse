@@ -259,7 +259,7 @@ fun GallerySheet(store: ChatStore, chat: String, onOpen: (OnlineMessage) -> Unit
             files.forEach { msg -> Line(msg.text, store.transfers[msg.id]?.let { "Скачиваем, ${(it * 100).toInt()}%" } ?: msg.info?.sizeText ?: "") { onOpen(msg) } }
         }
         else -> {
-            val links = remember(all) { all.filter { it.kind == "text" }.flatMap { Links.urls(it.text) }.take(300) }
+            val links = remember(all) { all.filter { it.kind == "text" }.flatMap { Links.urls(Marks.plain(it.text)) }.take(300) }
             if (links.isEmpty()) Empty("Здесь будут ссылки")
             links.forEach { url -> Line(android.net.Uri.parse(url).host ?: url, url) { try { web.openUri(url) } catch (_: Exception) {} } }
         }

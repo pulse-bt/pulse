@@ -379,6 +379,7 @@ object Calls {
                         timeout?.let(main::removeCallbacks)
                         stage = Stage.LIVE
                         since = System.currentTimeMillis()
+                        marks = marksOf(pc?.localDescription?.description, pc?.remoteDescription?.description)
                         watchNear()
                         if (cameraOn) send(signal("cam").put("on", true))
                     }
@@ -400,6 +401,18 @@ object Calls {
         override fun onRemoveStream(stream: MediaStream) = Unit
         override fun onDataChannel(channel: DataChannel) = Unit
         override fun onRenegotiationNeeded() = Unit
+    }
+
+    /** Four pictures made from the keys of both sides. The same on both phones: nobody stands in between */
+    var marks by mutableStateOf("")
+        private set
+    private const val PICTURES = "🐳 🦊 🐼 🐸 🦁 🐙 🦋 🐢 🐝 🦄 🐧 🦉 🐬 🦔 🐌 🦀 🍋 🍒 🍉 🍓 🍍 🥝 🍇 🥕 🌽 🍄 🥐 🧀 🍩 🍪 🍦 🎂 🚀 🚲 🚂 🚁 🛶 🎈 🎁 🎸 🎺 🥁 🎯 🎲 🧩 🏀 🎾 🏆 🌵 🌻 🌙 🌈 🌊 🔔 🔑 💎 🔭 🧲 💡 📎 🧭 ⏰ 🧦 🎩"
+
+    fun marksOf(one: String?, two: String?): String {
+        val prints = listOf(one, two).map { sdp -> Regex("a=fingerprint:\\S+ ([0-9A-Fa-f:]+)").find(sdp ?: "")?.groupValues?.get(1)?.uppercase() ?: return "" }.sorted()
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(prints.joinToString("|").toByteArray())
+        val all = PICTURES.split(" ")
+        return (0..3).joinToString(" ") { all[(hash[it].toInt() and 255) % 64] }
     }
 
     private open class Step : SdpObserver {
@@ -734,6 +747,10 @@ fun CallScreen(store: ChatStore, answerNow: Boolean, onAnswered: () -> Unit) {
                         else -> ""
                     }, color = Color.White.copy(alpha = 0.85f), fontSize = if (video != null) 14.sp else 16.sp, textAlign = TextAlign.Center
                 )
+                if (video == null && since != null && Calls.marks.isNotEmpty()) {
+                    Text(Calls.marks, Modifier.padding(top = 10.dp), fontSize = 24.sp)
+                    Text("Сравните голосом: одинаковые, значит никто не подслушивает", Modifier.widthIn(max = 280.dp), color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp, lineHeight = 17.sp, textAlign = TextAlign.Center)
+                }
                 if (Calls.weak) Text("Плохая связь", color = Color.White.copy(alpha = 0.85f), fontSize = if (video != null) 13.sp else 15.sp)
                 if (Calls.muted && video == null) Text("Микрофон выключен, тебя не слышно", Modifier.padding(top = 10.dp).background(Color.White.copy(alpha = 0.14f), CircleShape).padding(horizontal = 18.dp, vertical = 10.dp), color = Color.White, fontSize = 15.sp)
                 Spacer(Modifier.weight(1f))

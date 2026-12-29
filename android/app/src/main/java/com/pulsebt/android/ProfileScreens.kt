@@ -127,8 +127,13 @@ fun PersonSheet(store: ChatStore, user: String, onMessage: () -> Unit, onClose: 
     }
     if (clearing) {
         AlertDialog(
-            onDismissRequest = { clearing = false }, title = { Text("Очистить переписку?") }, text = { Text("Она исчезнет с этого телефона.") },
-            confirmButton = { TextButton(onClick = { store.clear(user); clearing = false }) { Text("Очистить", color = soft.danger) } },
+            onDismissRequest = { clearing = false }, title = { Text("Очистить переписку?") }, text = { Text("Вернуть её будет нельзя. У собеседника она исчезнет, если у него Pulse 7.") },
+            confirmButton = {
+                Row {
+                    TextButton(onClick = { store.clear(user); clearing = false }) { Text("У меня", color = soft.danger) }
+                    TextButton(onClick = { store.clear(user, true); clearing = false }) { Text("У обоих", color = soft.danger) }
+                }
+            },
             dismissButton = { TextButton(onClick = { clearing = false }) { Text("Отмена") } }
         )
     }

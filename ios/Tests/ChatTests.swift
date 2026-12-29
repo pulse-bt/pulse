@@ -312,5 +312,20 @@ final class ChatTests: XCTestCase {
         XCTAssertFalse(mesh.messagesByChat.values.joined().contains { !$0.isFromMe && $0.text == "/имя echobot3" })
         mesh.setBlocked(false, "echobot3")
         XCTAssertFalse(mesh.isBlocked("echobot2") || mesh.isBlocked("echobot3"))
+
+        // Clearing for both comes back from the bot and wipes what was written after it
+        mesh.sendText("**важное** и ||тайна||", in: "online_echobot3")
+        try await wait("ответ перед очисткой") { mesh.messagesByChat["online_echobot3"]?.contains { !$0.isFromMe && $0.text.hasPrefix("**важное") } == true }
+        mesh.clearForBoth(chatId: "online_echobot3")
+        mesh.sendText("исчезнет", in: "online_echobot3")
+        try await wait("очистка у обоих") { mesh.messagesByChat["online_echobot3"]?.contains { $0.isFromMe } != true }
+    }
+
+    func testMarks() {
+        XCTAssertEqual(Marks.plain("**важное** и ||тайна тут||"), "важное и ░░░░░ ░░░")
+        XCTAssertEqual(Marks.read("||тайна||", open: true).text, "тайна")
+        XCTAssertEqual(Marks.plain("a__b__c 2**3**4 https://x.ru/__a__"), "a__b__c 2**3**4 https://x.ru/__a__")
+        XCTAssertEqual(CallCenter.marks("a=fingerprint:sha-256 AA:01", "a=fingerprint:sha-256 BB:02"), CallCenter.marks("a=fingerprint:sha-256 bb:02\r\n", "x\r\na=fingerprint:sha-256 aa:01\r\n"))
+        XCTAssertEqual(CallCenter.marks("a=fingerprint:sha-256 AA:01", "a=fingerprint:sha-256 BB:02"), "🧲 🐬 🍉 🌙")
     }
 }

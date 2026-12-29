@@ -62,6 +62,9 @@ object Pref {
     const val LOCK = "lock"
     const val CIRCLE = "record_circle"
     const val PREVIEW = "note_text"
+    const val UNSEEN = "hide_seen"
+    const val SECRET = "no_shots"
+    const val DENSE = "dense"
 
     fun start(context: Context) { app = context }
 
@@ -83,6 +86,11 @@ object Pref {
     var letters: String
         get() { turn; return prefs.getString("letters", "16")!! }
         set(value) { prefs.edit().putString("letters", value).apply(); turn++ }
+
+    /** Corners of the messages, in dp */
+    var corners: String
+        get() { turn; return prefs.getString("corners", "20")!! }
+        set(value) { prefs.edit().putString("corners", value).apply(); turn++ }
 
     /** The reaction of a double tap, empty for none */
     var tap: String
@@ -150,7 +158,7 @@ object AppLock {
     }
 }
 
-private enum class Page { MAIN, PROXY, DEVICES, BLOCKED, BANS }
+private enum class Page { MAIN, PROXY, DEVICES, BLOCKED, BANS, CALLS, SIZES }
 
 @Composable
 fun SettingsScreen(store: ChatStore, theme: String, version: String, openProxy: Boolean, onTheme: (String) -> Unit, onProxyClosed: () -> Unit) {
@@ -164,6 +172,8 @@ fun SettingsScreen(store: ChatStore, theme: String, version: String, openProxy: 
         Page.DEVICES -> SubPage("Устройства", back) { DevicesPage(store) }
         Page.BLOCKED -> SubPage("Заблокированные", back) { BlockedPage(store) }
         Page.BANS -> SubPage("Блокировки", back) { BansPage() }
+        Page.CALLS -> SubPage("Звонки", back) { CallsPage(store) }
+        Page.SIZES -> SubPage("Память", back) { SizesPage(store) }
     }
 }
 
@@ -214,6 +224,7 @@ private fun Main(store: ChatStore, theme: String, version: String, onTheme: (Str
         if (signedIn) {
             Section("Звонки")
             CardGroup {
+                CardRow("Список звонков", Icons.Outlined.History, onClick = { onPage(Page.CALLS) }) { Arrow() }
                 SwitchRow("Принимать звонки", Icons.Outlined.Call, Pref.on(Pref.CALLS), moving = { Turning("call", !Pref.on(Pref.CALLS), null, soft.ink) }) { Pref.set(Pref.CALLS, it) }
                 if (Pref.on(Pref.CALLS)) {
                     SwitchRow("Ждать звонки в фоне", Icons.Outlined.Bedtime, Calls.background, if (Calls.background) "Включено. Тратит батарею" else "Выключено") { if (it) warning = true else Calls.background = false }
@@ -235,7 +246,9 @@ private fun Main(store: ChatStore, theme: String, version: String, onTheme: (Str
         CardGroup {
             ChoiceRow("Тема", Icons.Outlined.DarkMode, theme, listOf("system" to "Системная", "light" to "Светлая", "dark" to "Тёмная"), onTheme)
             ChoiceRow("Размер текста", Icons.Outlined.FormatSize, Pref.letters, listOf("14" to "Мелкий", "16" to "Обычный", "18" to "Крупный", "21" to "Очень крупный")) { Pref.letters = it }
+            ChoiceRow("Углы сообщений", Icons.Outlined.RoundedCorner, Pref.corners, listOf("12" to "Прямее", "16" to "Мягкие", "20" to "Круглые")) { Pref.corners = it }
             CardRow("Фон чатов", Icons.Outlined.Wallpaper, onClick = { walls = true }) { Arrow() }
+            SwitchRow("Плотный список чатов", Icons.Outlined.DensitySmall, Pref.on(Pref.DENSE)) { Pref.set(Pref.DENSE, it) }
             SwitchRow("Меньше движения", Icons.Outlined.Air, Pref.on(Pref.CALM), "Анимации почти выключатся") { Pref.set(Pref.CALM, it) }
         }
         Section("Уведомления")
@@ -247,8 +260,10 @@ private fun Main(store: ChatStore, theme: String, version: String, onTheme: (Str
             SwitchRow("Вход по отпечатку", Icons.Outlined.Fingerprint, Pref.on(Pref.LOCK), if (AppLock.possible(context)) "Или по коду телефона" else "Сначала поставь на телефон код или отпечаток", AppLock.possible(context) && Build.VERSION.SDK_INT >= 28) { on ->
                 AppLock.check(context, if (on) "Включить защиту" else "Выключить защиту") { if (it) Pref.set(Pref.LOCK, on) }
             }
+            SwitchRow("Запретить снимки экрана", Icons.Outlined.Screenshot, Pref.on(Pref.SECRET), "И скрыть чаты в списке приложений") { Pref.set(Pref.SECRET, it) }
             if (Pref.on(Pref.LOCK)) ChoiceRow("Блокировать", Icons.Outlined.Lock, Pref.lockAfter, listOf("0" to "Сразу", "1" to "Через минуту", "5" to "Через 5 минут", "60" to "Через час")) { Pref.lockAfter = it }
             if (signedIn) {
+                SwitchRow("Скрывать время входа", Icons.Outlined.VisibilityOff, Pref.on(Pref.UNSEEN), "Все увидят «был(а) недавно»") { store.hideSeen(it) }
                 CardRow("Устройства", Icons.Outlined.Devices, onClick = { onPage(Page.DEVICES) }, note = if (store.deviceCount > 1) "${store.deviceCount}" else null) { Arrow() }
                 CardRow("Заблокированные", Icons.Outlined.Block, onClick = { onPage(Page.BLOCKED) }) { Arrow() }
             }
@@ -262,6 +277,7 @@ private fun Main(store: ChatStore, theme: String, version: String, onTheme: (Str
             CardGroup {
                 ChoiceRow("Двойное нажатие", Icons.Outlined.TouchApp, Pref.tap, Motion.reactions.keys.map { it to it } + ("" to "Ничего")) { Pref.tap = it }
                 ChoiceRow("Загружать файлы", Icons.Outlined.Download, Pref.loads, listOf("always" to "Всегда", "wifi" to "Только по Wi-Fi", "never" to "По нажатию")) { Pref.loads = it }
+                CardRow("Память", Icons.Outlined.Storage, onClick = { onPage(Page.SIZES) }) { Arrow() }
                 CardRow("Сохранить копию чатов", Icons.Outlined.CloudUpload, onClick = { copyNote = "Сохраняем…"; store.history { data -> auth.uploadBackup(data) { copyNote = it } } }, note = "Без фото и файлов")
                 CardRow("Восстановить чаты", Icons.Outlined.CloudDownload, onClick = { restoring = true })
             }
@@ -327,6 +343,58 @@ private fun DeleteAccount(store: ChatStore, onClose: () -> Unit) {
             }
             BigButton("Отмена", soft = true, onClick = onClose)
         }
+    }
+}
+
+// Calls and storage
+
+@Composable
+private fun CallsPage(store: ChatStore) {
+    val soft = LocalSoft.current
+    val list = store.rooms.flatMap { room -> store.messages[room.user].orEmpty().filter { it.kind == "call" }.map { room.user to it } }.sortedByDescending { it.second.time }.take(100)
+    if (list.isEmpty()) return Hint("Здесь появятся звонки")
+    CardGroup {
+        list.forEach { (user, msg) ->
+            val call = rememberCaller(user)
+            Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Позвонить", onClick = call).padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                ChatAvatar(store, user, 42.dp)
+                Column(Modifier.weight(1f)) {
+                    Text(store.name(user), fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val missed = msg.duration <= 0 && !msg.mine
+                    Text((if (missed) "Пропущенный" else if (msg.mine) "Исходящий" else "Входящий") + ", " + When.short(msg.time) + (if (When.isToday(msg.time)) "" else " в " + When.time(msg.time)), color = if (missed) soft.danger else soft.quiet, fontSize = 13.sp)
+                }
+                Icon(Icons.Outlined.Call, null, Modifier.size(20.dp), tint = soft.brand)
+            }
+        }
+    }
+}
+
+private fun sizeText(bytes: Long) = if (bytes >= 1_000_000) "%.1f МБ".format(bytes / 1_000_000.0) else "${bytes / 1_000 + 1} КБ"
+
+@Composable
+private fun SizesPage(store: ChatStore) {
+    val soft = LocalSoft.current
+    var list by remember { mutableStateOf<List<Pair<String, Long>>?>(null) }
+    var dropping by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { store.sizes { list = it } }
+    val all = list ?: return
+    if (all.isEmpty()) return Hint("Файлов на телефоне нет")
+    Text(sizeText(all.sumOf { it.second }), Modifier.padding(start = 6.dp), fontSize = 32.sp, fontWeight = FontWeight.SemiBold)
+    CardGroup {
+        all.forEach { (user, size) ->
+            Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                ChatAvatar(store, user, 38.dp)
+                Column(Modifier.weight(1f)) {
+                    Text(store.name(user), fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(sizeText(size), color = soft.quiet, fontSize = 13.sp)
+                }
+                // Files in "Saved" exist only here
+                if (user != ChatStore.SAVED) TextButton({ dropping = user }) { Text("Очистить", color = soft.brand) }
+            }
+        }
+    }
+    dropping?.let { user ->
+        Ask("Удалить видео и файлы?", "Сообщения и фото останутся. Файлы, которых уже нет на сервере, вернуть не получится.", "Удалить", { dropping = null }) { store.dropFiles(user) { store.sizes { list = it } } }
     }
 }
 

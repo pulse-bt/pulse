@@ -81,9 +81,10 @@ struct PersonView: View {
             Button("Сохранить") { Nick.set(username, nick); mesh.objectWillChange.send() }
             Button("Отмена", role: .cancel) {}
         } message: { Text("Видишь только ты") }
-        .confirmationDialog("Очистить переписку на этом телефоне?", isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("Очистить", role: .destructive) { mesh.clearChat(chatId: MeshManager.onlinePrefix + username) }
-        }
+        .confirmationDialog("Очистить переписку?", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("Очистить у меня", role: .destructive) { mesh.clearChat(chatId: MeshManager.onlinePrefix + username) }
+            Button("Очистить у обоих", role: .destructive) { mesh.clearForBoth(chatId: MeshManager.onlinePrefix + username) }
+        } message: { Text("Вернуть её будет нельзя. У собеседника она исчезнет, если у него Pulse 7.") }
     }
 
     private func action(_ title: String, _ icon: String, _ tone: PersonTone, _ run: @escaping () -> Void) -> some View {

@@ -200,6 +200,7 @@ final class MeshManager: NSObject, ObservableObject {
             self.extraUsernames = profile.extra_usernames ?? []
             self.myBadges = profile.allBadges
             self.myBadge = profile.shownBadge
+            if let hides = profile.hide_seen { UserDefaults.standard.set(hides, forKey: Pref.unseen) }
         }
     }
 
@@ -303,6 +304,36 @@ final class MeshManager: NSObject, ObservableObject {
 
     // MARK: - Rooms
 
+    /// Also on the phone of the other person
+    func clearForBoth(chatId: String) {
+        clearChat(chatId: chatId)
+        if let user = peerUsername(chatId), !Self.isGroupKey(user) { sendControl(Envelope(k: "clear"), to: user) }
+    }
+
+    /// What photos, voice messages and files of a chat take on this phone
+    func size(of chatId: String) -> Int {
+        (messagesByChat[chatId] ?? []).reduce(0) { sum, msg in
+            let file = msg.localFile.flatMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize } ?? 0
+            return sum + file + (msg.imageData?.count ?? 0) + (msg.audioData?.count ?? 0) + (msg.preview?.count ?? 0)
+        }
+    }
+
+    /// Videos, circles and files. They can be loaded again while the server keeps them
+    func dropFiles(_ chatId: String) {
+        for msg in messagesByChat[chatId] ?? [] where msg.file != nil && msg.ready == true && msg.status != .sending { msg.removeFiles() }
+        objectWillChange.send()
+    }
+
+    func hideSeen(_ on: Bool) {
+        UserDefaults.standard.set(on, forKey: Pref.unseen)
+        Task { @MainActor in
+            if let error = await API.call("PUT", "/api/profile", ["hide_seen": on]).error {
+                UserDefaults.standard.set(!on, forKey: Pref.unseen)
+                notice = error
+            }
+        }
+    }
+
     func clearChat(chatId: String) {
         forget(messagesByChat[chatId] ?? [])
         messagesByChat[chatId] = []
@@ -340,7 +371,7 @@ final class MeshManager: NSObject, ObservableObject {
         var msg = onlineMessage(chatId, text: trimmed, ttl: ttl)
         msg.hush = hush ? true : nil
         msg.replyToId = replyTo?.id
-        msg.replyText = replyTo.map { String($0.text.prefix(120)) }
+        msg.replyText = replyTo.map { String(Marks.plain($0.text).prefix(120)) }
         appendMessage(msg)
         transmit(msg)
     }
@@ -384,7 +415,7 @@ final class MeshManager: NSObject, ObservableObject {
         var msg = onlineMessage(chatId, text: caption.isEmpty ? "Фото" : caption, image: compressed, ttl: ttl)
         msg.hush = hush ? true : nil
         msg.replyToId = replyTo?.id
-        msg.replyText = replyTo.map { String($0.text.prefix(120)) }
+        msg.replyText = replyTo.map { String(Marks.plain($0.text).prefix(120)) }
         appendMessage(msg)
         transmit(msg)
     }

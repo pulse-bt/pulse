@@ -48,6 +48,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -389,6 +392,39 @@ class StickerMotion(private val index: Int, private val t: Float, private val al
 
 // Links in texts
 
+/** **bold**, __italic__, ~~struck~~, `code`, ||hidden||. Older versions show the signs as they are */
+object Marks {
+    enum class Kind(val sign: String, val title: String) { BOLD("**", "Жирным"), ITALIC("__", "Курсивом"), STRUCK("~~", "Зачёркнутым"), CODE("`", "Кодом"), HIDDEN("||", "Спойлером") }
+    class Part(val from: Int, val to: Int, val kind: Kind)
+
+    private val rule = Regex("(?<![\\p{L}\\p{N}_/*~|`])(?:\\*\\*(\\S(?:.*?\\S)?)\\*\\*|__(\\S(?:.*?\\S)?)__|~~(\\S(?:.*?\\S)?)~~|`([^`]+)`|\\|\\|(\\S(?:.*?\\S)?)\\|\\|)(?![\\p{L}\\p{N}_])", RegexOption.DOT_MATCHES_ALL)
+
+    fun read(text: String, open: Boolean = false): Pair<String, List<Part>> {
+        if (text.length > 4_000) return text to emptyList()
+        val parts = ArrayList<Part>()
+        val out = StringBuilder()
+        var at = 0
+        rule.findAll(text).forEach { hit ->
+            out.append(text, at, hit.range.first)
+            val index = (1..5).first { hit.groups[it] != null }
+            val inside = hit.groupValues[index]
+            val from = out.length
+            val kind = Kind.entries[index - 1]
+            out.append(if (kind == Kind.HIDDEN && !open) inside.map { if (it.isWhitespace()) it else '░' }.joinToString("") else inside)
+            parts.add(Part(from, out.length, kind))
+            at = hit.range.last + 1
+        }
+        if (parts.isEmpty()) return text to parts
+        out.append(text, at, text.length)
+        return out.toString() to parts
+    }
+
+    /** For lists and notifications, where hidden words stay hidden */
+    fun plain(text: String) = read(text).first
+
+    fun put(text: String, kind: Kind) = text.trim().let { if (it.isEmpty()) it else kind.sign + it + kind.sign }
+}
+
 object Links {
     private val mention = Regex("(?<![A-Za-z0-9_@./])@([A-Za-z0-9_]{4,32})")
     private fun web(text: String) = Patterns.WEB_URL.toRegex().findAll(text).filter { m ->
@@ -399,8 +435,18 @@ object Links {
     fun urls(text: String): List<String> = web(text).map { if (it.value.startsWith("http", true)) it.value else "https://" + it.value }.toList()
 
     /** Web addresses and @names become links. Everything else stays exactly as written. */
-    fun mark(text: String): AnnotatedString = buildAnnotatedString {
+    fun mark(source: String, open: Boolean = false): AnnotatedString = buildAnnotatedString {
+        val (text, parts) = Marks.read(source, open)
         append(text)
+        parts.forEach { part ->
+            when (part.kind) {
+                Marks.Kind.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
+                Marks.Kind.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
+                Marks.Kind.STRUCK -> SpanStyle(textDecoration = TextDecoration.LineThrough)
+                Marks.Kind.CODE -> SpanStyle(fontFamily = FontFamily.Monospace)
+                Marks.Kind.HIDDEN -> { if (!open) addStringAnnotation("hidden", "", part.from, part.to); null }
+            }?.let { addStyle(it, part.from, part.to) }
+        }
         fun link(range: IntRange, kind: String, value: String) {
             addStyle(SpanStyle(textDecoration = TextDecoration.Underline), range.first, range.last + 1)
             addStringAnnotation(kind, value, range.first, range.last + 1)
@@ -414,7 +460,8 @@ object Links {
 /** A text whose links can be tapped, while a long press still belongs to the message */
 @Composable
 fun LinkText(text: String, color: Color, size: TextUnit, line: TextUnit, modifier: Modifier = Modifier, onUser: (String) -> Unit) {
-    val marked = remember(text) { Links.mark(text) }
+    var shown by remember(text) { mutableStateOf(false) } // the hidden words
+    val marked = remember(text, shown) { Links.mark(text, shown) }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val context = LocalContext.current
     val open by rememberUpdatedState(onUser)
@@ -427,7 +474,7 @@ fun LinkText(text: String, color: Color, size: TextUnit, line: TextUnit, modifie
             if (up.position.x > at.getLineRight(line1)) return@awaitEachGesture
             val hit = marked.getStringAnnotations(at.getOffsetForPosition(up.position), at.getOffsetForPosition(up.position)).firstOrNull() ?: return@awaitEachGesture
             up.consume()
-            if (hit.tag == "user") open(hit.item) else try {
+            if (hit.tag == "hidden") shown = true else if (hit.tag == "user") open(hit.item) else try {
                 context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(hit.item)))
             } catch (_: Exception) {
             }
