@@ -72,10 +72,8 @@ struct ChatView: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     let list = messages
-                    ForEach(Array(list.enumerated()), id: \.element.id) { i, msg in
+                    ForEach(rows(list), id: \.element.id) { i, msg in
                         let previous = i > 0 ? list[i - 1] : nil
-                        // An album is drawn by its first photo, the others take no place
-                        if oneAlbum(previous, msg) { Color.clear.frame(height: 0).id(msg.id) } else {
                         let album = self.album(list, i)
                         let newDay = previous.map { !Calendar.current.isDate($0.timestamp, inSameDayAs: msg.timestamp) } ?? true
                         if newDay {
@@ -100,7 +98,7 @@ struct ChatView: View {
                             onOpen: { open(msg) },
                             onSelect: { selecting = msg },
                             onChoose: { focused = false; withAnimation(.soft(0.2)) { chosen = Set(album.map(\.id)) } },
-                            onQuote: { id in withAnimation { proxy.scrollTo(id, anchor: .center) } },
+                            onQuote: { id in withAnimation { proxy.scrollTo(row(id), anchor: .center) } },
                             album: album
                         )
                         }
@@ -109,7 +107,6 @@ struct ChatView: View {
                         .transition(.asymmetric(insertion: .identity, removal: .identity))
                         .padding(.top, !newDay && !together(previous, msg) ? 10 : 3)
                         .id(msg.id)
-                        }
                         }
                     }
                 }
@@ -156,7 +153,7 @@ struct ChatView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
                     if chosen.isEmpty { header } else { choiceBar }
-                    if let msg = pinned { pinBar(msg) { withAnimation { proxy.scrollTo(msg.id, anchor: .center) } } }
+                    if let msg = pinned { pinBar(msg) { withAnimation { proxy.scrollTo(row(msg.id), anchor: .center) } } }
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { if mesh.isBlocked(user) { blockedBar } else if mesh.rooms.first(where: { $0.id == chatId })?.asks == true { askBar } else { composer } }
@@ -165,7 +162,7 @@ struct ChatView: View {
                 if let id = mesh.jump, mesh.message(id, in: chatId) != nil {
                     mesh.jump = nil
                     // Rows get their real height only once drawn, so once more a little later
-                    for delay in [0.05, 0.5] { DispatchQueue.main.asyncAfter(deadline: .now() + delay) { proxy.scrollTo(id, anchor: .center) } }
+                    for delay in [0.05, 0.5] { DispatchQueue.main.asyncAfter(deadline: .now() + delay) { proxy.scrollTo(row(id), anchor: .center) } }
                     return
                 }
                 proxy.scrollTo("end", anchor: .bottom)
@@ -182,7 +179,7 @@ struct ChatView: View {
             .onChange(of: dayTarget) { id in
                 guard let id = id else { return }
                 dayTarget = nil
-                for delay in [0.3, 0.8] { DispatchQueue.main.asyncAfter(deadline: .now() + delay) { proxy.scrollTo(id, anchor: .top) } }
+                for delay in [0.3, 0.8] { DispatchQueue.main.asyncAfter(deadline: .now() + delay) { proxy.scrollTo(row(id), anchor: .top) } }
             }
             .onChange(of: mesh.typingUntil[user] != nil) { on in
                 if on { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { scroll.settle(animated: true) } }
@@ -440,6 +437,16 @@ struct ChatView: View {
     /// The photos that were sent together with the one at `i`, which is the first of them
     private func album(_ list: [ChatMessage], _ i: Int) -> [ChatMessage] {
         list[i].album == nil ? [list[i]] : Array(list[i...].prefix { oneAlbum($0, list[i]) })
+    }
+    /// An album is drawn by its first photo, the others have no row
+    private func rows(_ list: [ChatMessage]) -> [(offset: Int, element: ChatMessage)] {
+        Array(list.enumerated()).filter { $0.offset == 0 || !oneAlbum(list[$0.offset - 1], $0.element) }
+    }
+    private func row(_ id: String) -> String {
+        let list = messages
+        guard var i = list.firstIndex(where: { $0.id == id }) else { return id }
+        while i > 0, oneAlbum(list[i - 1], list[i]) { i -= 1 }
+        return list[i].id
     }
     private func oneAlbum(_ a: ChatMessage?, _ b: ChatMessage) -> Bool {
         guard let a = a, let key = a.album else { return false }
@@ -1450,10 +1457,18 @@ private final class ChatScroll: ObservableObject {
     @Published private(set) var away = false // the last messages are out of sight
     private weak var watched: UIScrollView?
     private var watching: NSKeyValueObservation?
+    private var growing: NSKeyValueObservation?
 
     private func watch() {
         guard let view = view, view !== watched else { return }
         watched = view
+        // Heights are guessed until a row is drawn: a chat that stood at its end stays there when they change
+        growing = view.observe(\.contentSize, options: [.old, .new]) { [weak self] view, change in
+            guard let old = change.oldValue?.height, let new = change.newValue?.height, old != new else { return }
+            let end = old + view.adjustedContentInset.bottom - view.bounds.height
+            guard old > 0, abs(view.contentOffset.y - end) < 2 else { return }
+            DispatchQueue.main.async { self?.settle() }
+        }
         watching = view.observe(\.contentOffset) { [weak self] view, _ in
             let far = view.contentSize.height + view.adjustedContentInset.bottom - view.bounds.height - view.contentOffset.y > 320
             guard let self = self, far != self.away else { return }

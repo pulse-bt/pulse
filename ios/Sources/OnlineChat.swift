@@ -312,7 +312,7 @@ extension MeshManager {
             env = Envelope(k: "voice", d: audio.base64EncodedString(), dur: msg.duration, w: msg.waveform)
         }
         if let kind = msg.kind { // versions 6.0 and 6.1 show the text
-            env = Envelope(k: kind, x: kind == "call" ? ((msg.duration ?? 0) > 0 ? "Звонок" : "Пропущенный звонок") : "\(msg.text). Обнови Pulse, чтобы открыть", d: kind == "sticker" ? msg.imageData?.base64EncodedString() : nil, dur: msg.duration, f: msg.file, th: msg.preview?.base64EncodedString(), s: msg.sticker)
+            env = Envelope(k: kind, x: kind == "call" ? ((msg.duration ?? 0) > 0 ? "Звонок" : "Пропущенный звонок") : kind == "poll" ? msg.text : "\(msg.text). Обнови Pulse, чтобы открыть", d: kind == "sticker" ? msg.imageData?.base64EncodedString() : nil, dur: msg.duration, f: msg.file, th: msg.preview?.base64EncodedString(), s: msg.sticker)
         }
         env.r = msg.replyToId
         env.rt = msg.replyText
@@ -527,7 +527,7 @@ extension MeshManager {
             let title: String?
             switch env.k {
             case "call": title = (env.dur ?? 0) > 0 ? "Звонок" : own ? "Звонок без ответа" : "Пропущенный звонок"
-            case "poll": title = known ? env.x.map { String($0.prefix(300)) } : nil
+            case "poll": title = known ? env.x.map { String($0.replacingOccurrences(of: ". Обнови Pulse, чтобы открыть", with: "").prefix(300)) } : nil // 7.0 betas and older added it
             default: title = known ? ChatMessage.title(env.k, file: file, sticker: env.s) : nil
             }
             var msg = ChatMessage(

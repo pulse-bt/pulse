@@ -24,7 +24,7 @@ final class ChatTests: XCTestCase {
         func scrolls(_ v: UIView) -> [UIScrollView] { ((v as? UIScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrolls) }
         for v in scrolls(window) where v.bounds.height > 300 {
             print("got scroll \(name): offset \(v.contentOffset.y) content \(v.contentSize.height) height \(v.bounds.height) insets \(v.adjustedContentInset.top) \(v.adjustedContentInset.bottom)")
-            if name == "chat" {
+            if name == "chat" || name == "album" {
                 let left = v.contentSize.height + v.adjustedContentInset.bottom - v.bounds.height - v.contentOffset.y
                 XCTAssertEqual(left, 0, accuracy: 2, "Чат открылся не на последнем сообщении")
                 XCTAssertGreaterThanOrEqual(v.adjustedContentInset.bottom, 60, "Поле ввода закрывает сообщения")
@@ -316,7 +316,7 @@ final class ChatTests: XCTestCase {
         XCTAssertFalse(mesh.messagesByChat.values.joined().contains { !$0.isFromMe && $0.text == "/имя echobot3" })
         mesh.setBlocked(false, "echobot3")
         // A stranger waits outside until let in
-        mesh.deleteRoom(chatId: "online_echobot3")
+        for old in mesh.rooms.map(\.id) where old.hasPrefix("online_echobot") { mesh.deleteRoom(chatId: old) }
         UserDefaults.standard.set("ask", forKey: Pref.strangers)
         mesh.sendControl(Envelope(k: "text", x: "незнакомец"), to: "echobot3")
         try await wait("запрос") { mesh.rooms.first { $0.id == "online_echobot3" }?.asks == true }

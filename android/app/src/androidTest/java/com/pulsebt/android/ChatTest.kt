@@ -447,6 +447,15 @@ class ChatTest {
         main { store.setBlocked("echobot3", false) }
         assertTrue(main { !store.isBlocked("echobot2") && !store.isBlocked("echobot3") })
 
+        // A stranger waits outside until let in
+        main {
+            store.rooms.map { it.user }.filter { it.startsWith("echobot") }.forEach { store.deleteRoom(it) }
+            Pref.strangers = "ask"
+        }
+        phone("write/androiduser")
+        wait("запрос") { store.room("echobot3")?.asks == true }
+        main { store.letIn("echobot3"); Pref.strangers = "chats" }
+
         // Clearing for both comes back from the bot and wipes what was written after it
         main { store.sendText("echobot3", "**важное** и ||тайна||", 0, null) }
         wait("ответ перед очисткой") { store.messages["echobot3"].orEmpty().any { !it.mine && it.text.startsWith("**важное") } }

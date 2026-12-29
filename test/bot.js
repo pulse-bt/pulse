@@ -63,6 +63,9 @@ async function handle(m) {
   const signal = require("./caller")((user, call, s) => {
     out = out.then(async () => ws.send(JSON.stringify({ type: "call", to: user, call, payload: "E2E2:" + seal(await keyOf(user), Buffer.from(JSON.stringify(s))).toString("base64") })))
       .catch((e) => console.log("CALL ERROR", e.message));
+  }, async (user) => { // the first word of a stranger
+    const text = Buffer.from(JSON.stringify({ k: "text", x: "незнакомец" }));
+    await api("POST", "/api/messages/send", { id: crypto.randomUUID(), to: user, payload: "E2E2:" + seal(await keyOf(user), text).toString("base64"), notify: 1 });
   });
   const connect = () => {
   ws = new WebSocket("ws://127.0.0.1:8080/ws");

@@ -1275,7 +1275,7 @@ class ChatStore(
                         "voice" -> "Голосовое сообщение"
                         "text" -> env.optString("x")
                         "call" -> if (env.optDouble("dur", 0.0) > 0) "Звонок" else if (own) "Звонок без ответа" else "Пропущенный звонок"
-                        "poll" -> (env.str("x") ?: "").take(300)
+                        "poll" -> (env.str("x") ?: "").removeSuffix(". Обнови Pulse, чтобы открыть").take(300) // older iPhones added it
                         else -> if (known) title(kind, info, sticker) else env.str("x") ?: NEW_VERSION
                     },
                     time = System.currentTimeMillis(), status = if (own) Status.SENT else Status.DELIVERED, ttl = maxOf(0, env.optInt("ttl")),

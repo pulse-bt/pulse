@@ -7,7 +7,7 @@ const attach = (me) => { const stream = new MediaStream(); for (const track of [
 const stats = { live: 0, heard: 0, camera: 0, last: "", width: 0, height: 0, frames: 0, bytes: 0 }, dev = "bot-device";
 let now = null;
 
-module.exports = (send) => { // send(user, call, signal)
+module.exports = (send, write) => { // send(user, call, signal)
   function make(user, call) {
     const pc = new RTCPeerConnection(), me = { user, call, pc, early: [], ready: false };
     const source = new RTCAudioSource(), track = source.createTrack();
@@ -34,6 +34,7 @@ module.exports = (send) => { // send(user, call, signal)
 
   http.createServer(async (req, res) => {
     const [, what, user] = req.url.split("/");
+    if (what === "write") await write(user);
     if (what === "call") {
       close();
       const me = make(user, crypto.randomUUID());
