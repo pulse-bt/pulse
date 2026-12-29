@@ -35,6 +35,9 @@ struct ChatView: View {
     @State private var ttl: TTLOption = .off
     @State private var showPerson = false
     @State private var searching = false
+    @State private var days = false
+    @State private var day = Date()
+    @State private var dayTarget: String?
     @State private var query = ""
     @State private var lastTyping = Date.distantPast
     @FocusState private var focused: Bool
@@ -176,6 +179,11 @@ struct ChatView: View {
                 withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { scroll.hold(0.6) }
             }
+            .onChange(of: dayTarget) { id in
+                guard let id = id else { return }
+                dayTarget = nil
+                for delay in [0.3, 0.8] { DispatchQueue.main.asyncAfter(deadline: .now() + delay) { proxy.scrollTo(id, anchor: .top) } }
+            }
             .onChange(of: mesh.typingUntil[user] != nil) { on in
                 if on { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { scroll.settle(animated: true) } }
             }
@@ -257,12 +265,27 @@ struct ChatView: View {
         }
         .fullScreenCover(item: $movie) { msg in if let url = msg.localFile { MovieViewer(url: url, poster: msg.preview) } }
         .quickLookPreview($document)
+        .sheet(isPresented: $days) {
+            VStack(spacing: 12) {
+                DatePicker("День", selection: $day, in: ...Date(), displayedComponents: .date).datePickerStyle(.graphical).tint(tone.text)
+                WideButton(title: "Показать") {
+                    let all = mesh.messagesByChat[chatId] ?? [], start = Calendar.current.startOfDay(for: day)
+                    days = false; searching = false; query = ""
+                    dayTarget = (all.first { $0.timestamp >= start } ?? all.last)?.id
+                }
+            }
+            .padding(20).presentationDetents([.height(480)])
+        }
         .sheet(item: $fileCard) { msg in FileSheet(msg: msg, onSave: { later { exporting = msg } }, onOpen: { later { document = msg.localFile } }) }
         .sheet(item: $exporting) { msg in if let url = msg.localFile { ExportPicker(url: url).ignoresSafeArea() } }
         .sheet(isPresented: Binding(get: { mentioned != nil }, set: { if !$0 { mentioned = nil } })) {
             if let name = mentioned { PersonView(username: name, onSearch: { mentioned = nil }) { mentioned = nil; _ = mesh.openOnlineChat(username: name) } }
         }
         .environment(\.openURL, OpenURLAction { url in
+            if url.scheme == "pulse-tag" {
+                withAnimation(.snappy) { searching = true; query = "#" + (url.absoluteString.dropFirst("pulse-tag:".count).removingPercentEncoding ?? "") }
+                return .handled
+            }
             guard url.scheme == "pulse-user" else { return .systemAction }
             let name = String(url.absoluteString.dropFirst("pulse-user:".count))
             if name != mesh.myUsername { focused = false; mentioned = name }
@@ -345,8 +368,12 @@ struct ChatView: View {
             }
             .buttonStyle(.plain)
             if searching {
-                TextField("Искать в чате", text: $query)
-                    .foregroundColor(.ink).padding(.horizontal, 16).frame(height: 44).glass(Capsule())
+                HStack(spacing: 0) {
+                    TextField("Искать в чате", text: $query).foregroundColor(.ink).padding(.leading, 16)
+                    Button { focused = false; days = true } label: { Image(systemName: "calendar").foregroundColor(.quiet).frame(width: 44, height: 44).contentShape(Rectangle()) }
+                        .buttonStyle(.plain).accessibilityLabel("Найти по дате")
+                }
+                .frame(height: 44).glass(Capsule())
             }
         }
         .padding(.horizontal, 12)

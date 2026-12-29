@@ -104,6 +104,7 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.FormatStrikethrough
 import androidx.compose.material.icons.outlined.FormatItalic
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.FormatBold
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.ui.graphics.asImageBitmap
@@ -174,6 +175,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
     val saved = user == ChatStore.SAVED
     var ttl by remember(user) { mutableStateOf(store.timer(user)) }
     var searching by remember { mutableStateOf(false) }
+    var days by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     val hold = remember { CircleHold() }
     var photos by remember { mutableStateOf<List<ByteArray>>(emptyList()) } // chosen, waiting for a caption
@@ -215,6 +217,17 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
         total = all.size
         if (store.jump?.first == user) return@LaunchedEffect
         if (last.mine || list.firstVisibleItemIndex < 4) list.animateScrollToItem(0) else if (grew) fresh++
+    }
+    if (days) {
+        val picked = androidx.compose.material3.rememberDatePickerState(System.currentTimeMillis())
+        androidx.compose.material3.DatePickerDialog({ days = false }, {
+            TextButton({
+                days = false
+                // The picker speaks in UTC, the day belongs to this phone
+                val day = picked.selectedDateMillis?.let { it - java.util.TimeZone.getDefault().getOffset(it) } ?: return@TextButton
+                (all.firstOrNull { it.time >= day } ?: all.lastOrNull())?.let { searching = false; query = ""; store.jump = user to it.id }
+            }) { Text("Показать") }
+        }) { androidx.compose.material3.DatePicker(picked) }
     }
     LaunchedEffect(store.jump) {
         val (chat, id) = store.jump ?: return@LaunchedEffect
@@ -353,7 +366,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                                         onForward = { forwarding = album },
                                         onDelete = { deleting = album }, onSelect = { selecting = msg }, onChoose = { chosen = ids },
                                         onPhoto = { photo = it }, album = album,
-                                        onCall = call, onUser = { if (it != store.username) onPerson(it) }, group = group != null && !(sameAuthor(older, msg) && !newDay),
+                                        onCall = call, onUser = { if (it.startsWith("#")) { searching = true; query = it } else if (it != store.username) onPerson(it) }, group = group != null && !(sameAuthor(older, msg) && !newDay),
                                         onOpen = {
                                             if (!store.isHere(msg)) store.download(user, msg.id)
                                             else if (msg.kind == "video") { voice.stopPlaying(); movie = msg }
@@ -429,7 +442,11 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                         Box(Modifier.size(44.dp).clickable { store.pin(user, null) }, contentAlignment = Alignment.Center) { Icon(Icons.Rounded.Close, "Открепить", Modifier.size(17.dp), tint = soft.quiet) }
                     }
                 }
-                if (searching) GlassField(query, { query = it }, "Искать в чате", Modifier.fillMaxWidth(), 1)
+                if (searching) GlassField(query, { query = it }, "Искать в чате", Modifier.fillMaxWidth(), 1) {
+                    Box(Modifier.size(46.dp).clip(CircleShape).clickable(onClickLabel = "Выбрать день") { days = true }, contentAlignment = Alignment.Center) {
+                        Icon(Icons.Outlined.CalendarMonth, "Найти по дате", Modifier.size(20.dp), tint = soft.quiet)
+                    }
+                }
             }
 
             AnimatedVisibility(away, Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = with(density) { composerHeight.toDp() } + 8.dp), enter = fadeIn(tween(160)), exit = fadeOut(tween(160))) {
@@ -722,7 +739,8 @@ private fun ForwardSheet(store: ChatStore, list: List<OnlineMessage>, onClose: (
 private fun GlassField(value: String, onChange: (String) -> Unit, hint: String, modifier: Modifier, maxLines: Int, end: @Composable RowScope.() -> Unit = {}) {
     val soft = LocalSoft.current
     BasicTextField(
-        value, onChange, modifier, maxLines = maxLines, singleLine = maxLines == 1, cursorBrush = SolidColor(soft.brand),
+        value, onChange, modifier, maxLines = maxLines, singleLine = maxLines == 1,
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences), cursorBrush = SolidColor(soft.brand),
         textStyle = LocalTextStyle.current.copy(color = soft.ink, fontSize = 16.sp, lineHeight = 21.sp)
     ) { field ->
         Row(Modifier.heightIn(min = 46.dp).glass(RoundedCornerShape(23.dp)), verticalAlignment = Alignment.CenterVertically) {

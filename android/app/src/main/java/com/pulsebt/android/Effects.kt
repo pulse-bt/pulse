@@ -426,6 +426,7 @@ object Marks {
 }
 
 object Links {
+    private val tag = Regex("(?<![\\p{L}\\p{N}_#/&])#[\\p{L}\\p{N}_]{2,40}")
     private val mention = Regex("(?<![A-Za-z0-9_@./])@([A-Za-z0-9_]{4,32})")
     private fun web(text: String) = Patterns.WEB_URL.toRegex().findAll(text).filter { m ->
         val before = m.range.first == 0 || text[m.range.first - 1] !in "@/."
@@ -454,6 +455,7 @@ object Links {
         val seen = web(text).toList()
         seen.forEach { link(it.range, "url", if (it.value.startsWith("http", true)) it.value else "https://" + it.value) }
         mention.findAll(text).filter { m -> seen.none { m.range.first in it.range } }.forEach { link(it.range, "user", it.groupValues[1].lowercase()) }
+        tag.findAll(text).filter { m -> seen.none { m.range.first in it.range } }.forEach { link(it.range, "user", it.value) } // the chat searches for it
     }
 }
 

@@ -307,6 +307,7 @@ enum Links {
     private final class Box { let text: AttributedString; init(_ text: AttributedString) { self.text = text } }
     private static let cache = NSCache<NSString, Box>()
     private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+    private static let tag = try? NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}_#/&])#[\\p{L}\\p{N}_]{2,40}")
     private static let mention = try? NSRegularExpression(pattern: "(?<![A-Za-z0-9_@./])@([A-Za-z0-9_]{4,32})")
 
     /// Web addresses and @names become links, the signs of `Marks` become a look. Everything else stays exactly as written.
@@ -326,6 +327,12 @@ enum Links {
         mention?.enumerateMatches(in: text, range: all) { match, _, _ in
             guard let match = match, result.attribute(.link, at: match.range.location, effectiveRange: nil) == nil,
                   let url = URL(string: "pulse-user:" + (text as NSString).substring(with: match.range(at: 1)).lowercased()) else { return }
+            mark(match.range, url)
+        }
+        tag?.enumerateMatches(in: text, range: all) { match, _, _ in // the chat searches for it
+            guard let match = match, result.attribute(.link, at: match.range.location, effectiveRange: nil) == nil,
+                  let name = (text as NSString).substring(with: match.range).dropFirst().addingPercentEncoding(withAllowedCharacters: .alphanumerics),
+                  let url = URL(string: "pulse-tag:" + name) else { return }
             mark(match.range, url)
         }
         var ready = AttributedString(result)

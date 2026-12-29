@@ -374,8 +374,12 @@ class ChatTest {
         // A deleted message crumbles and takes its file along
         show(bot)
         Thread.sleep(2_500)
-        val gone = main { store.messages[bot]!!.last { it.kind != "call" } } // the circle, with its file
-        val row = main { store.messages[bot]!!.last() }
+        val photos = main { store.messages[bot]!!.count { it.kind == "photo" && !it.mine } }
+        main { store.sendPhoto(bot, shotBytes, 0) }
+        wait("фото перед удалением") { store.messages[bot]!!.count { it.kind == "photo" && !it.mine } == photos + 1 }
+        Thread.sleep(2_500)
+        val gone = main { store.messages[bot]!!.last { it.kind == "photo" && !it.mine } } // with its file
+        val row = main { store.messages[bot]!!.last { it.kind == "photo" && it.mine } }
         assertTrue(main { store.mediaFile(gone.id).exists() })
         main { Dust.speed = 0.04f; store.delete(bot, gone, false); store.delete(bot, row, false) }
         wait("рассыпание", 5) { Dust.clouds.size == 2 }
