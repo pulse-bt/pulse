@@ -109,6 +109,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -747,6 +749,8 @@ private fun RowScope.Recorder(voice: Voice, tone: Tone, fromArrow: Boolean, hold
         Box(
             Modifier.scale(if (voice.recording && !locked) 1.2f else 1f).size(46.dp).background(tone.fill, CircleShape)
                 .semantics {
+                    contentDescription = title
+                    role = Role.Button
                     onClick(title) { if (voice.recording) finish() else if (Pref.on(Pref.CIRCLE)) open(false) else if (begin()) locked = true; true }
                     customActions = listOf(CustomAccessibilityAction(if (circle) "Переключить на голосовое" else "Переключить на кружок") { if (!voice.recording) change(); true })
                 }
@@ -830,8 +834,8 @@ private fun RowScope.Recorder(voice: Voice, tone: Tone, fromArrow: Boolean, hold
                 }, contentAlignment = Alignment.Center
         ) {
             // The microphone turns into the arrow on one drawing and into the camera on another. Both begin with the same microphone
-            if (kept || !circle && !turned) Turning("send", kept, title, Color.White, 24.dp, from = !turned && !voice.recording && fromArrow)
-            else Turning("camera", circle, title, Color.White, 24.dp, from = !turned && circle)
+            if (kept || !circle && !turned) Turning("send", kept, null, Color.White, 24.dp, from = !turned && !voice.recording && fromArrow)
+            else Turning("camera", circle, null, Color.White, 24.dp, from = !turned && circle)
         }
     }
 }

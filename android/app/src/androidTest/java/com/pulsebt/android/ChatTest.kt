@@ -57,12 +57,16 @@ class ChatTest {
 
     /** A short tap on a slow emulator may last long enough to count as holding, so it is repeated */
     private fun turned(from: String, to: String): android.graphics.Point {
+        val seen = StringBuilder()
         repeat(4) {
-            screen.wait(Until.findObject(By.desc(from)), 5_000)?.click()
+            val button = screen.wait(Until.findObject(By.desc(from)), 5_000)
+            button?.click()
+            Thread.sleep(700)
+            seen.append(" нажал=${button != null} кружок=${Pref.on(Pref.CIRCLE)}")
             screen.wait(Until.findObject(By.desc(to)), 5_000)?.let { return it.visibleCenter }
         }
         shot("failed")
-        throw AssertionError("Кнопка записи не сменилась: $to")
+        throw AssertionError("Кнопка записи не сменилась: $to.$seen")
     }
 
     /** Waits by the recorder's own clock: a slow emulator opens the camera late */
