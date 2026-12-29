@@ -440,6 +440,7 @@ final class ChatTests: XCTestCase {
 
     /// Two accounts on one phone, both on the line, and nothing of one is ever seen in the other. Runs first: "testA…"
     func testAccounts() async throws {
+        let chat = "online_helper"
         let accounts = Accounts.shared, calls = CallCenter.shared
         func texts(_ who: Account, _ user: String, _ text: String, mine: Bool = false) -> Int {
             who.mesh.messagesByChat["online_\(user)"]?.filter { $0.isFromMe == mine && $0.text == text }.count ?? 0
@@ -453,14 +454,14 @@ final class ChatTests: XCTestCase {
         func phone(_ path: String) async throws { _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:8085/\(path)")!) }
 
         let a = try await signUp("iosone@x.test", "iosone")
-        a.mesh.setBlocked(true, "echobot2")
-        a.mesh.setMuted(true, "echobot")
-        Nick.set("echobot", "Робот")
+        a.mesh.setBlocked(true, "nobody")
+        a.mesh.setMuted(true, "helper")
+        Nick.set("helper", "Робот")
         a.mesh.own.set("ask", forKey: Pref.strangers)
-        Walls.shared.set(Wall("dots||20|"), "online_echobot")
-        _ = a.mesh.openOnlineChat(username: "echobot")
+        Walls.shared.set(Wall("dots||20|"), "online_helper")
+        _ = a.mesh.openOnlineChat(username: "helper")
         a.mesh.sendText("первый", in: chat)
-        try await wait("ответ первому") { texts(a, "echobot", "первый") == 1 }
+        try await wait("ответ первому") { texts(a, "helper", "первый") == 1 }
 
         // A clean account, and the first one is still on the line
         accounts.add()
@@ -468,39 +469,39 @@ final class ChatTests: XCTestCase {
         let b = try await signUp("iostwo@x.test", "iostwo")
         XCTAssertTrue(accounts.current === b && a.mesh.onlineRelay.isConnected && a.auth.isAuthenticated)
         XCTAssertEqual(b.mesh.rooms.map(\.id), [MeshManager.savedId])
-        XCTAssertFalse(b.mesh.isBlocked("echobot2") || b.mesh.isMuted("echobot"))
-        XCTAssertNil(Nick.of("echobot"))
+        XCTAssertFalse(b.mesh.isBlocked("nobody") || b.mesh.isMuted("helper"))
+        XCTAssertNil(Nick.of("helper"))
         XCTAssertEqual(Pref.own.string(forKey: Pref.strangers), "chats")
         XCTAssertEqual(a.mesh.own.string(forKey: Pref.strangers), "ask")
-        XCTAssertNil(Walls.shared.own("online_echobot"))
+        XCTAssertNil(Walls.shared.own("online_helper"))
         XCTAssertNotEqual(a.auth.token, b.auth.token)
         XCTAssertNotEqual(a.mesh.crypto.publicKeyBase64, b.mesh.crypto.publicKeyBase64)
         XCTAssertEqual(b.mesh.blockedNames, [])
 
         // Both write at once while the screen jumps between them
-        _ = b.mesh.openOnlineChat(username: "echobot")
+        _ = b.mesh.openOnlineChat(username: "helper")
         for n in 0..<12 {
             accounts.select(n % 2 == 0 ? a : b)
             a.mesh.sendText("а\(n)", in: chat)
             b.mesh.sendText("б\(n)", in: chat)
         }
-        try await wait("все ответы обоим", 90) { (0..<12).allSatisfy { texts(a, "echobot", "а\($0)") == 1 && texts(b, "echobot", "б\($0)") == 1 } }
+        try await wait("все ответы обоим", 90) { (0..<12).allSatisfy { texts(a, "helper", "а\($0)") == 1 && texts(b, "helper", "б\($0)") == 1 } }
         XCTAssertFalse(a.mesh.messagesByChat.values.joined().contains { $0.text.hasPrefix("б") && $0.text.count <= 3 })
         XCTAssertFalse(b.mesh.messagesByChat.values.joined().contains { $0.text.hasPrefix("а") && $0.text.count <= 3 })
 
         // A message for the hidden account arrives at once and only there
         accounts.select(b)
-        _ = a.mesh.openOnlineChat(username: "echobot3")
-        a.mesh.sendText("жду", in: "online_echobot3")
-        try await wait("бот ответил первому") { texts(a, "echobot3", "жду") == 1 }
-        let before = a.mesh.messagesByChat["online_echobot3"]?.count ?? 0
+        _ = a.mesh.openOnlineChat(username: "echobot")
+        a.mesh.sendText("жду", in: "online_echobot")
+        try await wait("бот ответил первому") { texts(a, "echobot", "жду") == 1 }
+        let before = a.mesh.messagesByChat["online_echobot"]?.count ?? 0
         try await phone("write/iosone")
-        try await wait("сообщение скрытому аккаунту") { (a.mesh.messagesByChat["online_echobot3"]?.count ?? 0) > before }
-        XCTAssertFalse(b.mesh.rooms.contains { $0.id == "online_echobot3" })
+        try await wait("сообщение скрытому аккаунту") { (a.mesh.messagesByChat["online_echobot"]?.count ?? 0) > before }
+        XCTAssertFalse(b.mesh.rooms.contains { $0.id == "online_echobot" })
         // An answer from its notification leaves from it, whichever account is open
-        PushManager.shared.chosen(a.slot, .reply("online_echobot3", "из шторки"))
-        try await wait("ответ из шторки") { texts(a, "echobot3", "из шторки") == 1 }
-        XCTAssertFalse(b.mesh.rooms.contains { $0.id == "online_echobot3" })
+        PushManager.shared.chosen(a.slot, .reply("online_echobot", "из шторки"))
+        try await wait("ответ из шторки") { texts(a, "echobot", "из шторки") == 1 }
+        XCTAssertFalse(b.mesh.rooms.contains { $0.id == "online_echobot" })
         XCTAssertTrue(accounts.current === b)
 
         // They write to each other and share a file: removing it in one leaves it in the other
@@ -537,19 +538,19 @@ final class ChatTests: XCTestCase {
 
         // Signing out of one touches nobody else, and it finds its things again
         accounts.select(b)
-        Nick.set("echobot", "Железка")
+        Nick.set("helper", "Железка")
         b.signOut()
         XCTAssertTrue(!accounts.list.contains { $0 === b } && a.auth.isAuthenticated && c.auth.isAuthenticated)
         a.mesh.sendText("после", in: chat)
-        try await wait("первый работает") { texts(a, "echobot", "после") == 1 }
+        try await wait("первый работает") { texts(a, "helper", "после") == 1 }
         accounts.add()
         let again = try XCTUnwrap(accounts.homeFor("iostwo@x.test"))
         XCTAssertEqual(again.slot, b.slot)
         again.auth.login(email: "iostwo@x.test", password: "secret1", crypto: again.mesh.crypto, onSuccess: again.entered)
         try await wait("возвращение второго") { again.mesh.myUsername == "iostwo" && again.mesh.onlineRelay.isConnected }
         XCTAssertFalse(again.auth.waitsForLink)
-        XCTAssertEqual(Nick.of("echobot"), "Железка")
-        XCTAssertEqual(texts(again, "echobot", "б3", mine: true), 1)
+        XCTAssertEqual(Nick.of("helper"), "Железка")
+        XCTAssertEqual(texts(again, "helper", "б3", mine: true), 1)
 
         // What a restart reads: the list, and a token of its own for each
         XCTAssertEqual(Slot.all, accounts.list.map { $0.slot })
@@ -557,9 +558,9 @@ final class ChatTests: XCTestCase {
 
         for account in accounts.list where account !== a { account.signOut() }
         XCTAssertTrue(accounts.current === a && accounts.list.count == 1)
-        a.mesh.setBlocked(false, "echobot2")
-        a.mesh.setMuted(false, "echobot")
-        Nick.set("echobot", "")
+        a.mesh.setBlocked(false, "nobody")
+        a.mesh.setMuted(false, "helper")
+        Nick.set("helper", "")
         a.mesh.own.set("chats", forKey: Pref.strangers)
         a.signOut()
     }

@@ -78,6 +78,7 @@ class ChatTest {
 
     /** Two accounts on one phone, both on the line, and nothing of one is ever seen in the other */
     private fun accounts(phone: (String) -> org.json.JSONObject) {
+        val bot = "helper" // the first bot has another name by now
         val a = main { Accounts.current }
         fun mine(who: Account, chat: String, text: String) = who.store.messages[chat].orEmpty().count { it.mine && it.text == text }
         fun theirs(who: Account, chat: String, text: String) = who.store.messages[chat].orEmpty().count { !it.mine && it.text == text }
@@ -90,7 +91,7 @@ class ChatTest {
         }
         main {
             a.store.sendText(bot, "первый", 0, null)
-            a.store.setBlocked("echobot2", true)
+            a.store.setBlocked("nobody", true)
             a.store.setMuted(bot, true)
             a.store.setNick(bot, "Робот")
             Pref.strangers = "ask"
@@ -103,7 +104,7 @@ class ChatTest {
         main {
             assertTrue(a.store.relay.isConnected && a.signedIn)
             assertEquals(listOf(ChatStore.SAVED), b.store.rooms.map { it.user })
-            assertTrue(!b.store.isBlocked("echobot2") && !b.store.isMuted(bot) && b.store.name(bot) != "Робот")
+            assertTrue(!b.store.isBlocked("nobody") && !b.store.isMuted(bot) && b.store.name(bot) != "Робот")
             assertEquals("chats", Pref.strangers)
             assertEquals("ask", Pref.text(Pref.STRANGERS, a.slot))
             assertTrue(Walls.own(app, bot) == null)
@@ -200,7 +201,7 @@ class ChatTest {
         main {
             Accounts.list.filter { it !== a }.forEach { it.store.signOut(); it.auth.signOut(); Accounts.leave(it) }
             assertTrue(Accounts.current === a && Accounts.list.size == 1)
-            a.store.setBlocked("echobot2", false); a.store.setMuted(bot, false); a.store.setNick(bot, ""); Pref.strangers = "chats"
+            a.store.setBlocked("nobody", false); a.store.setMuted(bot, false); a.store.setNick(bot, ""); Pref.strangers = "chats"
         }
     }
 
