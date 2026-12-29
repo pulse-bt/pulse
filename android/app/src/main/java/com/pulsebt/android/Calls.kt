@@ -388,7 +388,7 @@ object Calls {
             }
             // WebRTC cannot use our proxy, so with a proxy the other side at least never sees this address
             val relayOnly = Pref.on(Pref.HIDE) || Net.settings.active != null
-            if (relayOnly && !relays) return@call done(null)
+            if (relayOnly && !relays) return@api done(null)
             done(PeerConnection.RTCConfiguration(servers).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                 iceTransportsType = if (relayOnly) PeerConnection.IceTransportsType.RELAY else PeerConnection.IceTransportsType.ALL

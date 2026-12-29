@@ -54,7 +54,7 @@ object Pref {
     private lateinit var app: Context
     private val prefs get() = file("")
     /** These belong to an account, the rest to the phone */
-    private val personal = setOf(CALLS, UNSEEN, WHO, STRANGERS, ADDS)
+    private val personal get() = setOf(CALLS, UNSEEN, WHO, STRANGERS, ADDS)
     private fun file(key: String, slot: String = Accounts.slot) = app.getSharedPreferences("pulse_prefs" + if (key in personal) Accounts.suffix(slot) else "", Context.MODE_PRIVATE)
     private var turn by mutableIntStateOf(0)
 
