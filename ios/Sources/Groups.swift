@@ -14,12 +14,12 @@ extension MeshManager {
         return room.memberIds.filter { $0 != myUsername }
     }
     func isAdmin(_ chatId: String) -> Bool { rooms.first { $0.id == chatId }?.admins?.contains(myUsername) == true }
-    func displayName(_ username: String) -> String { username == myUsername ? myName : profiles[username]?.shownName ?? "@\(username)" }
+    func displayName(_ username: String) -> String { username == myUsername ? myName : Nick.of(username, slot) ?? profiles[username]?.display_name ?? "@\(username)" }
 
     private var goneKey: String { "pulse_gone_groups_\(myUsername)" }
     var goneGroups: Set<String> {
-        get { Set(UserDefaults.standard.stringArray(forKey: goneKey) ?? []) }
-        set { UserDefaults.standard.set(Array(newValue), forKey: goneKey) }
+        get { Set(own.stringArray(forKey: goneKey) ?? []) }
+        set { own.set(Array(newValue), forKey: goneKey) }
     }
 
     // MARK: Changing a group
@@ -83,7 +83,7 @@ extension MeshManager {
             if old.left == true && inside { addNote(chatId, "Ты снова в группе") } else if old.left != true && !inside { addNote(chatId, "Тебя убрали из группы") } else { note(from: old, to: rooms[i]) }
         } else {
             guard inside, own || admins.contains(from) else { return }
-            if !own, UserDefaults.standard.string(forKey: Pref.adds) == "chats", messagesByChat[Self.onlinePrefix + from]?.contains(where: \.isFromMe) != true {
+            if !own, self.own.string(forKey: Pref.adds) == "chats", messagesByChat[Self.onlinePrefix + from]?.contains(where: \.isFromMe) != true {
                 goneGroups.insert(key)
                 return
             }

@@ -4,6 +4,8 @@ const HTTP = "http://127.0.0.1:8080", PIECE = 1 << 20;
 const ecdh = crypto.createECDH("prime256v1");
 const pub = ecdh.generateKeys("base64");
 let token;
+// A second one, "helper", keeps its name and does not call
+const NAME = process.argv[2] || "echobot";
 
 const api = async (method, path, body, raw) => {
   const r = await fetch(HTTP + path, { method, body: raw || (body && JSON.stringify(body)), headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) } });
@@ -56,11 +58,11 @@ async function handle(m) {
 }
 
 (async () => {
-  token = (await (await api("POST", "/api/register", { email: "bot@x.test", password: "secret1", username: "echobot", display_name: "Аня", public_key: pub, device: { name: "Бот", platform: "node" } })).json()).token;
+  token = (await (await api("POST", "/api/register", { email: NAME + "@x.test", password: "secret1", username: NAME, display_name: "Аня", public_key: pub, device: { name: "Бот", platform: "node" } })).json()).token;
   let ws;
   // Signals have to stay in order, while the keys are asked from the server
   let out = Promise.resolve(), into = Promise.resolve();
-  const signal = require("./caller")((user, call, s) => {
+  const signal = NAME !== "echobot" ? async () => {} : require("./caller")((user, call, s) => {
     out = out.then(async () => ws.send(JSON.stringify({ type: "call", to: user, call, payload: "E2E2:" + seal(await keyOf(user), Buffer.from(JSON.stringify(s))).toString("base64") })))
       .catch((e) => console.log("CALL ERROR", e.message));
   }, async (user) => { // the first word of a stranger

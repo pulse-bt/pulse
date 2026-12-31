@@ -6,14 +6,17 @@ final class CryptoHelper {
     private var peerKeys: [String: SymmetricKey] = [:]
     private var peerFingerprints: [String: String] = [:]
 
-    init() {
-        if let saved = KeychainHelper.load(key: "pulse_e2e_privkey"),
+    private let own: String
+
+    init(slot: String = "") {
+        own = Slot.key("pulse_e2e_privkey", slot)
+        if let saved = KeychainHelper.load(key: own),
            let raw = Data(base64Encoded: saved),
            let key = try? P256.KeyAgreement.PrivateKey(rawRepresentation: raw) {
             self.privateKey = key
         } else {
             let key = P256.KeyAgreement.PrivateKey()
-            KeychainHelper.save(key.rawRepresentation.base64EncodedString(), key: "pulse_e2e_privkey")
+            KeychainHelper.save(key.rawRepresentation.base64EncodedString(), key: own)
             self.privateKey = key
         }
     }
@@ -25,7 +28,7 @@ final class CryptoHelper {
         privateKey = key
         peerKeys = [:]
         peerFingerprints = [:]
-        KeychainHelper.save(key.rawRepresentation.base64EncodedString(), key: "pulse_e2e_privkey")
+        KeychainHelper.save(key.rawRepresentation.base64EncodedString(), key: own)
     }
 
     func use(account: String) {

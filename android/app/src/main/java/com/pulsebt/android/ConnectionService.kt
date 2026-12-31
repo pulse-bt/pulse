@@ -26,11 +26,11 @@ import androidx.core.content.ContextCompat
 
 /** Keeps the connection to the server while Pulse is closed, so messages show up at once. */
 class ConnectionService : Service() {
-    private val store get() = (application as PulseApplication).store
+    private fun reconnect() = Accounts.list.filter { it.signedIn }.forEach { it.store.relay.reconnectIfNeeded() }
     private val main = Handler(Looper.getMainLooper())
     private val network = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            main.post { store.relay.reconnectIfNeeded() }
+            main.post(::reconnect)
         }
     }
     private val alarm by lazy {
@@ -62,11 +62,11 @@ class ConnectionService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (!wanted(this) || !store.auth.isAuthenticated.value) {
+        if (!wanted(this) || Accounts.list.none { it.signedIn }) {
             stopSelf()
             return START_NOT_STICKY
         }
-        store.relay.reconnectIfNeeded()
+        reconnect()
         // Timers sleep together with the phone, this alarm does not
         getSystemService(AlarmManager::class.java)
             .setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 15 * 60_000L, alarm)
@@ -114,6 +114,6 @@ class ConnectionService : Service() {
 class StartReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
-        if ((context.applicationContext as PulseApplication).store.auth.isAuthenticated.value) ConnectionService.start(context)
+        if (Accounts.list.any { it.signedIn }) ConnectionService.start(context)
     }
 }

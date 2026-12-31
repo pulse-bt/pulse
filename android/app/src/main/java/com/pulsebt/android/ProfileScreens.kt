@@ -15,6 +15,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AlternateEmail
@@ -48,6 +50,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -180,10 +183,37 @@ fun MyProfileScreen(store: ChatStore) {
         if (signedIn) CardGroup { CardRow("Изменить профиль и цвет", Icons.Outlined.Palette, onClick = { editing = true }) }
         LaunchedEffect(signedIn) { if (signedIn) store.loadExtraNames() }
         if (signedIn && store.extraNames.isNotEmpty()) ExtraNames(store.extraNames)
+        AccountList()
         if (!signedIn) Text("Войди в аккаунт, чтобы переписываться через интернет", color = soft.quiet, textAlign = TextAlign.Center)
     }
 
     if (editing) EditProfileSheet(store) { editing = false }
+}
+
+/** Every account of this phone. All of them get messages, a tap shows another one */
+@Composable
+private fun AccountList() {
+    val soft = LocalSoft.current
+    CardGroup {
+        if (Accounts.list.size > 1) Accounts.list.filter { it.signedIn }.forEach { account ->
+            val here = account === Accounts.current
+            val store = account.store
+            val unread = store.rooms.filter { !store.isMuted(it.user) }.sumOf { it.unread }
+            Row(
+                Modifier.fillMaxWidth().clickable(enabled = !here, onClickLabel = "Открыть аккаунт") { Accounts.select(account) }.heightIn(min = 60.dp).padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Avatar(store.my.name.value, store.myTone, store.myPhoto, 40.dp)
+                Column(Modifier.weight(1f)) {
+                    Text(store.my.name.value, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("@${store.username}", color = soft.quiet, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (here) Icon(Icons.Outlined.Check, "Открыт сейчас", Modifier.size(20.dp), tint = soft.brand)
+                else if (unread > 0) Text(if (unread > 99) "99+" else "$unread", color = soft.brand, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        if (Accounts.list.size < Accounts.LIMIT) CardRow("Добавить аккаунт", Icons.Outlined.PersonAdd, onClick = { Accounts.add() })
+    }
 }
 
 /** A tap chooses the one next to the name */
@@ -334,11 +364,11 @@ fun AuthScreen(store: ChatStore) {
         if (auth.statusMessage.value.isNotEmpty()) Text(auth.statusMessage.value, color = soft.danger, fontSize = 15.sp)
         BigButton(if (auth.isLoading.value) "Подключаемся…" else if (codeStep) "Подтвердить" else if (registering || resetting) "Получить код" else "Войти", ready && !auth.isLoading.value) {
             when {
-                codeStep && resetting -> auth.resetPassword(mail, code, password) { auth.login(mail, password, store::signedIn) }
+                codeStep && resetting -> auth.resetPassword(mail, code, password) { Accounts.homeFor(mail)?.let { it.auth.login(mail, password, it.store::signedIn) } }
                 resetting -> auth.sendVerificationCode(mail, reset = true) { password = ""; codeStep = true }
-                codeStep -> auth.register(mail, password, code, user, name.trim(), store::signedIn)
+                codeStep -> Accounts.homeFor(mail)?.let { it.auth.register(mail, password, code, user, name.trim(), it.store::signedIn) }
                 registering -> auth.sendVerificationCode(mail) { codeStep = true }
-                else -> auth.login(mail, password, store::signedIn)
+                else -> Accounts.homeFor(mail)?.let { it.auth.login(mail, password, it.store::signedIn) }
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -348,6 +378,7 @@ fun AuthScreen(store: ChatStore) {
             } else {
                 if (resetting) LinkText("Назад") { resetting = false; auth.statusMessage.value = "" }
                 else LinkText(if (registering) "Уже есть аккаунт" else "Создать аккаунт") { registering = !registering; auth.statusMessage.value = "" }
+                Accounts.list.firstOrNull { it.signedIn }?.let { other -> LinkText("Отмена") { Accounts.select(other) } }
                 if (!resetting && !registering) LinkText("Забыли пароль?") { resetting = true; auth.statusMessage.value = "" }
             }
         }

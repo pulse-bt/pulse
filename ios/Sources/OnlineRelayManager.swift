@@ -85,7 +85,9 @@ final class OnlineRelayManager: ObservableObject {
     var onCall: ((_ from: String, _ call: String, _ payload: String) -> Void)?
     var onCallState: ((_ call: String, _ reached: Bool) -> Void)?
 
-    private var token: String { KeychainHelper.load(key: "pulse_jwt") ?? "" }
+    private let slot: String
+    init(slot: String = "") { self.slot = slot }
+    private var token: String { Slot.token(slot) ?? "" }
 
     static func clean(_ username: String) -> String {
         username.trimmingCharacters(in: CharacterSet(charactersIn: "@ ")).lowercased()
@@ -333,10 +335,10 @@ final class OnlineRelayManager: ObservableObject {
 
 /// My own names for people, seen only on this phone
 enum Nick {
-    static func of(_ username: String) -> String? { UserDefaults.standard.string(forKey: "pulse_nick_\(username.lowercased())") }
-    static func set(_ username: String, _ name: String) {
+    static func of(_ username: String, _ slot: String = Slot.current) -> String? { Slot.defaults(slot).string(forKey: "pulse_nick_\(username.lowercased())") }
+    static func set(_ username: String, _ name: String, _ slot: String = Slot.current) {
         let clean = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
-        UserDefaults.standard.set(clean.isEmpty ? nil : clean, forKey: "pulse_nick_\(username.lowercased())")
+        Slot.defaults(slot).set(clean.isEmpty ? nil : clean, forKey: "pulse_nick_\(username.lowercased())")
     }
 }
 

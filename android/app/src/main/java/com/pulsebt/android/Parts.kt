@@ -148,7 +148,7 @@ fun ChatAvatar(store: ChatStore, user: String, size: Dp = 52.dp, online: Boolean
         Box(Modifier.size(size).background(BrandFill, CircleShape), contentAlignment = Alignment.Center) {
             Icon(Icons.Rounded.Bookmark, null, Modifier.size(size * 0.46f), tint = Color.White)
         }
-    } else Avatar(store.name(user), store.tone(user), store.people[user]?.photo, size, online)
+    } else Avatar(store.name(user), store.tone(user), if (ChatStore.isGroup(user)) store.room(user)?.photo else store.people[user]?.photo, size, online)
 }
 
 @Composable

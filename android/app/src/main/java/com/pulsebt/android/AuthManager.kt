@@ -14,8 +14,8 @@ import javax.crypto.spec.SecretKeySpec
 data class SignedIn(val username: String, val name: String, val bio: String, val avatar: String)
 
 /** The account on this phone. Everything here runs on the main thread. */
-class AuthManager(context: Context, private val secure: SecureStore, private val crypto: CryptoHelper) {
-    private val prefs = context.getSharedPreferences("pulse_auth", Context.MODE_PRIVATE)
+class AuthManager(context: Context, private val slot: String, private val secure: SecureStore, val crypto: CryptoHelper) {
+    private val prefs = context.getSharedPreferences("pulse_auth" + Accounts.suffix(slot), Context.MODE_PRIVATE)
 
     init {
         // Older versions kept the session and even the password as plain text
@@ -75,6 +75,9 @@ class AuthManager(context: Context, private val secure: SecureStore, private val
         null
     }
 
+    /** Always as this account, whichever is on the screen */
+    fun api(method: String, path: String, body: JSONObject? = null, done: (Answer) -> Unit) = Api.call(method, path, body, token, done)
+
     private fun ask(method: String, path: String, body: JSONObject, jwt: String? = null, done: (Answer) -> Unit) {
         isLoading.value = true
         statusMessage.value = ""
@@ -119,6 +122,7 @@ class AuthManager(context: Context, private val secure: SecureStore, private val
         secure.put("email", email.toByteArray())
         secure.put("backup_secret", password.toByteArray())
         crypto.remember(email)
+        Accounts.remember(slot, email)
         setWaiting(answer.dict.has("linked") && !answer.dict.optBoolean("linked"))
         val username = user.str("username") ?: ""
         onSuccess(SignedIn(username, user.str("display_name") ?: username, user.str("bio") ?: "", user.str("avatar") ?: "🤖"))
@@ -131,9 +135,9 @@ class AuthManager(context: Context, private val secure: SecureStore, private val
     fun refreshSession(done: (upgraded: Boolean) -> Unit = {}) {
         val old = token ?: return
         if (session(old) == null) {
-            Api.call("POST", "/api/session", JSONObject().put("device", device)) { answer ->
+            api("POST", "/api/session", JSONObject().put("device", device)) { answer ->
                 val fresh = answer.dict.str("token")
-                if (!answer.ok || fresh == null || token != old) return@call
+                if (!answer.ok || fresh == null || token != old) return@api
                 saveToken(fresh)
                 crypto.remember(email)
                 learn { done(true) }
@@ -141,8 +145,8 @@ class AuthManager(context: Context, private val secure: SecureStore, private val
         } else learn { done(false) }
     }
 
-    private fun learn(done: () -> Unit) = Api.call("GET", "/api/session") { answer ->
-        if (!answer.ok) return@call
+    private fun learn(done: () -> Unit) = api("GET", "/api/session") { answer ->
+        if (!answer.ok) return@api
         isAdmin.value = answer.dict.optString("role") in listOf("owner", "admin")
         if (!answer.dict.optBoolean("linked", true)) setWaiting(true)
         else if (waitsForLink.value) {
@@ -164,13 +168,43 @@ class AuthManager(context: Context, private val secure: SecureStore, private val
             }
         }
 
-    fun deleteAccount(password: String, done: (String?) -> Unit) = Api.call("DELETE", "/api/account", JSONObject().put("password", password)) { done(it.error) }
+    // A new password or address. The copy of the chats is sealed with both, so it is sealed again
+
+    val address get() = email
+
+    fun askAccountCode(newEmail: String?, done: (to: String?, error: String?) -> Unit) =
+        api("POST", "/api/account/code", JSONObject().apply { if (newEmail != null) put("email", newEmail) }) { done(it.dict.str("to"), it.error) }
+
+    fun changePassword(code: String, password: String, done: (String?) -> Unit) = loadBackup { copy, _ ->
+        api("PUT", "/api/account/password", JSONObject().put("code", code).put("password", password)) { answer ->
+            if (answer.ok) {
+                secure.put("backup_secret", password.toByteArray())
+                if (copy != null) uploadBackup(copy) {}
+            }
+            done(answer.error)
+        }
+    }
+
+    fun changeEmail(code: String, fresh: String, newEmail: String, done: (String?) -> Unit) = loadBackup { copy, _ ->
+        api("PUT", "/api/account/email", JSONObject().put("code", code).put("fresh", fresh).put("email", newEmail)) { answer ->
+            if (answer.ok) {
+                email = answer.dict.str("email") ?: newEmail
+                secure.put("email", email.toByteArray())
+                crypto.remember(email)
+                Accounts.remember(slot, email)
+                if (copy != null) uploadBackup(copy) {}
+            }
+            done(answer.error)
+        }
+    }
+
+    fun deleteAccount(password: String, done: (String?) -> Unit) = api("DELETE", "/api/account", JSONObject().put("password", password)) { done(it.error) }
 
     fun syncProfile(username: String, name: String, bio: String, avatar: String, photo: String?, color: String, done: (String?) -> Unit) {
         if (token == null) return done("Войди в аккаунт")
         val body = JSONObject().put("username", username).put("display_name", name).put("bio", bio).put("avatar", avatar).put("color", color)
         if (photo != null) body.put("avatar_photo", photo)
-        Api.call("PUT", "/api/profile", body) { answer ->
+        api("PUT", "/api/profile", body) { answer ->
             if (answer.ok) answer.dict.str("token")?.let(::saveToken)
             done(answer.error)
         }
@@ -187,12 +221,12 @@ class AuthManager(context: Context, private val secure: SecureStore, private val
     fun uploadBackup(data: ByteArray, done: (String) -> Unit) {
         val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
         val sealed = cipher(Cipher.ENCRYPT_MODE, nonce)?.let { nonce + it.doFinal(data) } ?: return done("Выйди и войди снова, чтобы сохранять копии")
-        Api.call("PUT", "/api/backup", JSONObject().put("encrypted_blob", Base64.encodeToString(sealed, Base64.NO_WRAP))) { done(it.error ?: "Копия сохранена") }
+        api("PUT", "/api/backup", JSONObject().put("encrypted_blob", Base64.encodeToString(sealed, Base64.NO_WRAP))) { done(it.error ?: "Копия сохранена") }
     }
 
-    fun loadBackup(done: (ByteArray?, String) -> Unit) = Api.call("GET", "/api/backup") { answer ->
+    fun loadBackup(done: (ByteArray?, String) -> Unit) = api("GET", "/api/backup") { answer ->
         val sealed = answer.dict.str("encrypted_blob")?.let { try { Base64.decode(it, Base64.DEFAULT) } catch (_: Exception) { null } }
-        if (sealed == null || sealed.size < 29) return@call done(null, if (answer.code == 0) answer.error!! else "Копии на сервере нет")
+        if (sealed == null || sealed.size < 29) return@api done(null, if (answer.code == 0) answer.error!! else "Копии на сервере нет")
         val plain = try { cipher(Cipher.DECRYPT_MODE, sealed.copyOf(12))?.doFinal(sealed, 12, sealed.size - 12) } catch (_: Exception) { null }
         done(plain, if (plain == null) "Копия сделана с другим паролем, открыть её нельзя" else "Чаты восстановлены")
     }

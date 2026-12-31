@@ -119,13 +119,16 @@ object Calls {
         private set
 
     private lateinit var app: Context
-    private lateinit var store: ChatStore
+    /** The account this call belongs to. It may differ from the one on the screen. */
+    var store by mutableStateOf<ChatStore?>(null)
+        private set
+    private val home get() = store!!
     private val main = Handler(Looper.getMainLooper())
     private val device = UUID.randomUUID().toString()
     private val audio by lazy { app.getSystemService(AudioManager::class.java) }
     private val notes by lazy { app.getSystemService(NotificationManager::class.java) }
     val egl: EglBase by lazy { EglBase.create() }
-    private val factory: PeerConnectionFactory by lazy {
+    val factory: PeerConnectionFactory by lazy {
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(app).createInitializationOptions())
         val sound = JavaAudioDeviceModule.builder(app).setUseLowLatency(true).createAudioDeviceModule()
         PeerConnectionFactory.builder().setAudioDeviceModule(sound).setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
@@ -156,27 +159,30 @@ object Calls {
     private var wifi: WifiManager.WifiLock? = null
 
     val busy get() = stage != Stage.IDLE && stage != Stage.ENDED
-    val barShown get() = busy && minimised
+    val barShown get() = busy && minimised || GroupCalls.barShown
 
     /** Waiting for calls while Pulse is closed costs battery, so only the person can switch it on */
     var background: Boolean
         get() = Pref.on("calls_bg")
         set(value) = Pref.set("calls_bg", value)
 
-    fun setup(context: Context, store: ChatStore) {
+    fun setup(context: Context) {
         app = context
-        this.store = store
-        store.relay.onCall = ::received
-        store.relay.onCallState = { id, got ->
-            // The server answers for each signal; only the offer matters here
-            if (id == call && stage == Stage.CALLING && !reached) { if (got) reached = true else finish("Сейчас не в сети") }
-        }
+        GroupCalls.setup(context)
         notes.createNotificationChannel(NotificationChannel("pulse_calls", "Входящие звонки", NotificationManager.IMPORTANCE_HIGH).apply {
             setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build())
             enableVibration(true)
             vibrationPattern = longArrayOf(0, 800, 1200)
         })
         notes.createNotificationChannel(NotificationChannel("pulse_call_live", "Текущий звонок", NotificationManager.IMPORTANCE_LOW))
+    }
+
+    fun listen(to: ChatStore) {
+        to.relay.onCall = { from, id, payload -> received(to, from, id, payload) }
+        to.relay.onCallState = { id, got ->
+            // The server answers for each signal; only the offer matters here
+            if (to === store && id == call && stage == Stage.CALLING && !reached) { if (got) reached = true else finish("Сейчас не в сети") }
+        }
     }
 
     private fun say(text: String) = Toast.makeText(app, text, Toast.LENGTH_LONG).show()
@@ -186,9 +192,11 @@ object Calls {
 
     fun start(user: String) {
         if (busy) return
-        if (store.isBlocked(user)) return say("Контакт заблокирован. Сначала разблокируй")
-        if (!store.relay.isConnected) return say("Нет связи с сервером")
-        if ((store.people[user]?.proto ?: 0) < 3) return say("У собеседника старая версия Pulse, она не умеет звонить")
+        if (GroupCalls.busy) return say("Сначала заверши текущий звонок")
+        store = Accounts.current.store
+        if (home.isBlocked(user)) return say("Контакт заблокирован. Сначала разблокируй")
+        if (!home.relay.isConnected) return say("Нет связи с сервером")
+        if ((home.people[user]?.proto ?: 0) < 3) return say("У собеседника старая версия Pulse, она не умеет звонить")
         (app as PulseApplication).voice.stopPlaying()
         begin(user, UUID.randomUUID().toString(), true, Stage.CALLING)
         CallService.start(app)
@@ -239,22 +247,37 @@ object Calls {
 
     private fun signal(t: String) = JSONObject().put("t", t).put("dev", device)
 
-    private fun send(signal: JSONObject, to: String = user, id: String = call) = store.withPeer(to) { ready, _ ->
-        if (ready) store.crypto.encryptOnline(signal.toString().toByteArray(), "online:$to")?.let {
-            store.relay.sendCall(to, id, "E2E2:" + Base64.encodeToString(it, Base64.NO_WRAP))
+    fun send(signal: JSONObject, to: String = user, id: String = call, own: ChatStore = home) = own.withPeer(to) { ready, _ ->
+        if (ready) own.crypto.encryptOnline(signal.toString().toByteArray(), "online:$to")?.let {
+            own.relay.sendCall(to, id, "E2E2:" + Base64.encodeToString(it, Base64.NO_WRAP))
         }
     }
 
-    private fun received(from: String, id: String, payload: String) {
-        if (store.isBlocked(from)) return
+    private fun received(own: ChatStore, from: String, id: String, payload: String) {
+        if (own.isBlocked(from)) return
         val cipher = try { Base64.decode(payload.removePrefix("E2E2:"), Base64.DEFAULT) } catch (_: Exception) { return }
-        fun open() = store.crypto.decryptOnline(cipher, "online:$from")?.let { try { JSONObject(String(it)) } catch (_: Exception) { null } }
-        store.withPeer(from) { _, _ ->
-            if (store.isBlocked(from)) return@withPeer
+        fun open() = own.crypto.decryptOnline(cipher, "online:$from")?.let { try { JSONObject(String(it)) } catch (_: Exception) { null } }
+        own.withPeer(from) { _, _ ->
+            if (own.isBlocked(from)) return@withPeer
             val signal = open()
-            if (signal != null) handle(signal, from, id)
-            else store.withPeer(from, refresh = true) { _, _ -> if (!store.isBlocked(from)) open()?.let { handle(it, from, id) } }
+            if (signal != null) handle(own, signal, from, id)
+            else own.withPeer(from, refresh = true) { _, _ -> if (!own.isBlocked(from)) open()?.let { handle(own, it, from, id) } }
         }
+    }
+
+    /** A signal for one account must never touch, or be answered by, a call of another */
+    private fun handle(own: ChatStore, signal: JSONObject, from: String, id: String) {
+        if (signal.has("g")) { // calls of a group ring only for the account on the screen
+            if (own === Accounts.current.store) GroupCalls.handle(signal, from)
+            return
+        }
+        if (own === store) return handle(signal, from, id)
+        if (busy) {
+            if (signal.optString("t") == "offer") send(signal("end").put("why", "busy"), from, id, own)
+            return
+        }
+        store = own
+        handle(signal, from, id)
     }
 
     private fun handle(signal: JSONObject, from: String, id: String) {
@@ -289,9 +312,12 @@ object Calls {
         }
     }
 
-    private fun accepts(from: String): Boolean {
-        if (!Pref.on(Pref.CALLS)) return false
-        if (!store.foreground) {
+    private fun accepts(from: String) = awake(home.slot) && (Pref.text(Pref.WHO, home.slot) == "all" || Pref.text(Pref.WHO, home.slot) == "chats" && home.messages[from].orEmpty().any { it.mine })
+
+    /** Whether this phone may ring now */
+    fun awake(slot: String): Boolean {
+        if (!Pref.on(Pref.CALLS, slot)) return false
+        if (!Accounts.foreground) {
             if (!background) return false
             if (Pref.on(Pref.LOW)) {
                 val state = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -299,7 +325,7 @@ object Calls {
                 if (!plugged && app.getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) in 1..19) return false
             }
         }
-        return Pref.who == "all" || Pref.who == "chats" && store.messages[from].orEmpty().any { it.mine }
+        return true
     }
 
     private fun incoming(signal: JSONObject, from: String, id: String) {
@@ -308,6 +334,7 @@ object Calls {
         if (signal.has("at") && abs(System.currentTimeMillis() / 1000.0 - signal.optDouble("at")) > 90) return // an old recorded offer
         fun refuse(why: String) { send(signal("end").put("why", why), from, id) }
         if (!accepts(from)) return refuse("off")
+        if (GroupCalls.busy) return refuse("busy")
         if (busy) {
             // Both pressed "call" at once: the smaller id wins on both phones
             if (!outgoing || from != user || peerDevice != null || id >= call) return refuse("busy")
@@ -317,15 +344,17 @@ object Calls {
         offer = sdp
         send(signal("ring"))
         expire(50) { finish("Пропущенный звонок", tell = false) }
-        ring()
+        ring(home.name(user), if (Accounts.list.size > 1) "Звонит на @${home.username}" else "Звонит тебе")
     }
 
-    private fun ring() {
+    fun stopRinging() = notes.cancel(CALL_NOTE)
+
+    fun ring(title: String, text: String) {
         val open = PendingIntent.getActivity(app, 20, Intent(app, MainActivity::class.java).setAction("call"), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val answer = PendingIntent.getActivity(app, 21, Intent(app, MainActivity::class.java).setAction("call:answer"), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val decline = PendingIntent.getBroadcast(app, 22, Intent(app, CallReceiver::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val note = NotificationCompat.Builder(app, "pulse_calls").setSmallIcon(android.R.drawable.stat_sys_phone_call)
-            .setContentTitle(store.name(user)).setContentText("Звонит тебе").setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_MAX)
+            .setContentTitle(title).setContentText(text).setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_MAX)
             .setOngoing(true).setContentIntent(open).setFullScreenIntent(open, true)
             .addAction(0, "Отклонить", decline).addAction(0, "Ответить", answer).build()
         note.flags = note.flags or android.app.Notification.FLAG_INSISTENT // rings until answered
@@ -336,8 +365,20 @@ object Calls {
 
     private fun connect(then: (PeerConnection) -> Unit) {
         val id = call
-        Api.call("GET", "/api/turn") { answer ->
-            if (id != call || !busy || pc != null) return@call
+        configuration { config ->
+            if (id != call || !busy || pc != null) return@configuration
+            if (config == null) return@configuration finish("Скрыть IP сейчас нельзя: сервер для звонков не отвечает")
+            val watcher = Watcher()
+            val fresh = factory.createPeerConnection(config, watcher) ?: return@configuration finish("Не удалось соединиться")
+            watcher.own = fresh
+            pc = fresh
+            then(fresh)
+        }
+    }
+
+    /** Nothing when the address has to stay hidden and our relay does not answer */
+    fun configuration(done: (PeerConnection.RTCConfiguration?) -> Unit) {
+        home.auth.api("GET", "/api/turn") { answer ->
             var relays = false
             val servers = (answer.dict.optJSONArray("servers")?.let { a -> List(a.length()) { a.getJSONObject(it) } } ?: emptyList()).mapNotNull { item ->
                 val urls = item.texts("urls").ifEmpty { return@mapNotNull null }
@@ -347,20 +388,15 @@ object Calls {
             }
             // WebRTC cannot use our proxy, so with a proxy the other side at least never sees this address
             val relayOnly = Pref.on(Pref.HIDE) || Net.settings.active != null
-            if (relayOnly && !relays) return@call finish("Скрыть IP сейчас нельзя: сервер для звонков не отвечает")
-            val config = PeerConnection.RTCConfiguration(servers).apply {
+            if (relayOnly && !relays) return@api done(null)
+            done(PeerConnection.RTCConfiguration(servers).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                 iceTransportsType = if (relayOnly) PeerConnection.IceTransportsType.RELAY else PeerConnection.IceTransportsType.ALL
                 continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
                 // After a weak moment catch up instead of staying seconds behind
                 audioJitterBufferMaxPackets = 50
                 audioJitterBufferFastAccelerate = true
-            }
-            val watcher = Watcher()
-            val fresh = factory.createPeerConnection(config, watcher) ?: return@call finish("Не удалось соединиться")
-            watcher.own = fresh
-            pc = fresh
-            then(fresh)
+            })
         }
     }
 
@@ -464,7 +500,7 @@ object Calls {
 
     fun toggleLoud() = speaker(!loud)
 
-    private fun speaker(on: Boolean) {
+    fun speaker(on: Boolean) {
         loud = on
         if (Build.VERSION.SDK_INT >= 31) {
             val out = if (on) audio.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } else null
@@ -477,6 +513,7 @@ object Calls {
         if (cameraOn) {
             stopCamera()
             videoSender?.setTrack(null, false)
+            pc?.setBitrate(30_000, null, 4_000_000)
             cameraOn = false
             localVideo = null
             send(signal("cam").put("on", false))
@@ -494,13 +531,16 @@ object Calls {
         send(signal("cam").put("on", true))
     }
 
-    /** Without this the picture starts at 300 kbit/s, and every weak moment is paid for with sharpness alone */
+    /**
+     * Without this the picture starts at 300 kbit/s and gets sharp only slowly. Now it starts at full quality and keeps its size:
+     * when the network is weak, there are fewer frames, not a blurred picture
+     */
     private fun sharpen() {
-        pc?.setBitrate(null, 1_500_000, 4_000_000)
+        pc?.setBitrate(500_000, 2_500_000, 4_000_000)
         val sender = videoSender ?: return
         val now = sender.parameters
-        now.degradationPreference = RtpParameters.DegradationPreference.BALANCED
-        now.encodings.forEach { it.maxBitrateBps = 3_500_000; it.maxFramerate = 30 }
+        now.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+        now.encodings.forEach { it.minBitrateBps = 500_000; it.maxBitrateBps = 3_500_000; it.maxFramerate = 30 }
         sender.parameters = now
     }
 
@@ -531,14 +571,14 @@ object Calls {
 
     // Sound
 
-    private fun takeSound() {
+    fun takeSound() {
         audio.mode = AudioManager.MODE_IN_COMMUNICATION
         focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).build()
             .also { audio.requestAudioFocus(it) }
     }
 
-    private fun giveSound() {
+    fun giveSound() {
         val old = focus ?: return
         focus = null
         audio.abandonAudioFocusRequest(old)
@@ -587,7 +627,7 @@ object Calls {
         val seconds = since?.let { (System.currentTimeMillis() - it) / 1000.0 } ?: 0.0
         if (tell) send(signal("end").apply { if (stage == Stage.INCOMING) put("why", "declined") })
         // The caller writes the call into the chat of both, so a phone that was off also learns about it
-        if (outgoing) store.logCall(user, seconds)
+        if (outgoing) home.logCall(user, seconds)
         finished.addLast(call)
         if (finished.size > 50) finished.removeFirst()
         clean()
@@ -649,10 +689,10 @@ class CallService : Service() {
         var type = 0
         if (Build.VERSION.SDK_INT >= 30) {
             type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            if (Calls.cameraOn) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            if (Calls.cameraOn || GroupCalls.cameraOn) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
         }
         try { ServiceCompat.startForeground(this, 22, note, type) } catch (_: Exception) { stopSelf() }
-        if (!Calls.busy) stopSelf()
+        if (!Calls.busy && !GroupCalls.on) stopSelf()
         return START_NOT_STICKY
     }
 
@@ -664,7 +704,7 @@ class CallService : Service() {
 
 /** "Decline" on the notification */
 class CallReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) = Calls.hangUp()
+    override fun onReceive(context: Context, intent: Intent) = if (GroupCalls.busy) GroupCalls.leave() else Calls.hangUp()
 }
 
 /** Asks for the microphone or the camera, then goes on */
@@ -678,7 +718,7 @@ fun rememberAccess(what: String, refused: String, then: () -> Unit): () -> Unit 
     return { if (ContextCompat.checkSelfPermission(context, what) == PackageManager.PERMISSION_GRANTED) go() else ask.launch(what) }
 }
 
-private const val NO_MIC = "Разреши Pulse доступ к микрофону"
+const val NO_MIC = "Разреши Pulse доступ к микрофону"
 
 @Composable
 fun rememberCaller(user: String): () -> Unit = rememberAccess(Manifest.permission.RECORD_AUDIO, NO_MIC) { Calls.start(user) }
@@ -694,14 +734,9 @@ fun rememberTime(since: Long): String {
 @Composable
 fun topInset() = if (Calls.barShown) 0.dp else WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
+/** A call is always dark, so the clock and the signal above it are white */
 @Composable
-fun CallScreen(store: ChatStore, answerNow: Boolean, onAnswered: () -> Unit) {
-    val tone = store.tone(Calls.user)
-    val stage = Calls.stage
-    val video = Calls.remoteVideo.takeIf { Calls.peerCameraOn }
-    val answer = rememberAccess(Manifest.permission.RECORD_AUDIO, NO_MIC) { Calls.answer() }
-    val camera = rememberAccess(Manifest.permission.CAMERA, "Разреши Pulse доступ к камере") { Calls.toggleCamera() }
-    // The call is always dark, so the clock and the signal above it are white
+fun LightClock() {
     val root = androidx.compose.ui.platform.LocalView.current
     DisposableEffect(root) {
         var context = root.context
@@ -711,6 +746,16 @@ fun CallScreen(store: ChatStore, answerNow: Boolean, onAnswered: () -> Unit) {
         bars?.isAppearanceLightStatusBars = false
         onDispose { if (before != null) bars?.isAppearanceLightStatusBars = before }
     }
+}
+
+@Composable
+fun CallScreen(store: ChatStore, answerNow: Boolean, onAnswered: () -> Unit) {
+    val tone = store.tone(Calls.user)
+    val stage = Calls.stage
+    val video = Calls.remoteVideo.takeIf { Calls.peerCameraOn }
+    val answer = rememberAccess(Manifest.permission.RECORD_AUDIO, NO_MIC) { Calls.answer() }
+    val camera = rememberAccess(Manifest.permission.CAMERA, "Разреши Pulse доступ к камере") { Calls.toggleCamera() }
+    LightClock()
     LaunchedEffect(answerNow, stage) { if (answerNow && stage == Calls.Stage.INCOMING) { onAnswered(); answer() } }
     // With a picture of the other person nothing stays in front of it for long
     var shown by remember { mutableStateOf(true) }
@@ -823,6 +868,9 @@ private fun Waves(on: Boolean) {
     }
 }
 
+/** The camera of the other side may close in the very moment its picture appears here */
+private fun VideoTrack.show(to: org.webrtc.VideoSink) { try { addSink(to) } catch (_: IllegalStateException) {} }
+
 /** A picture over another picture: only a texture keeps its round corners there */
 @SuppressLint("ViewConstructor")
 private class SmallVideo(context: Context, private val track: VideoTrack) : TextureView(context), TextureView.SurfaceTextureListener {
@@ -831,7 +879,7 @@ private class SmallVideo(context: Context, private val track: VideoTrack) : Text
     init {
         drawer.init(Calls.egl.eglBaseContext, EglBase.CONFIG_PLAIN, GlRectDrawer())
         surfaceTextureListener = this
-        track.addSink(drawer)
+        track.show(drawer)
     }
 
     fun stop() {
@@ -863,7 +911,7 @@ private fun Surface(track: VideoTrack, modifier: Modifier, small: Boolean = fals
             init(Calls.egl.eglBaseContext, null)
             setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
             setMirror(false)
-            track.addSink(this)
+            track.show(this)
         }
     }, modifier, onRelease = {
         try { track.removeSink(it) } catch (_: Exception) {} // the call may be over already
@@ -872,13 +920,17 @@ private fun Surface(track: VideoTrack, modifier: Modifier, small: Boolean = fals
 }
 
 @Composable
+fun VideoTile(track: VideoTrack, modifier: Modifier) = Surface(track, modifier, true)
+
+@Composable
 fun CallBar(modifier: Modifier = Modifier) {
+    val many = GroupCalls.barShown
     Row(
-        modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth().height(46.dp).clip(CircleShape).background(Color(0xFF2F7D50)).clickable { Calls.minimised = false }.padding(horizontal = 18.dp),
+        modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth().height(46.dp).clip(CircleShape).background(Color(0xFF2F7D50)).clickable { if (many) GroupCalls.minimised = false else Calls.minimised = false }.padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Icon(if (Calls.muted) Icons.Rounded.MicOff else Icons.Rounded.Call, null, Modifier.size(20.dp), tint = Color.White)
+        Icon(if (if (many) GroupCalls.muted else Calls.muted) Icons.Rounded.MicOff else Icons.Rounded.Call, null, Modifier.size(20.dp), tint = Color.White)
         Text("Вернуться к звонку", Modifier.weight(1f), color = Color.White)
-        Calls.since?.let { Text(rememberTime(it), color = Color.White, fontWeight = FontWeight.SemiBold) }
+        (if (many) GroupCalls.since else Calls.since)?.let { Text(rememberTime(it), color = Color.White, fontWeight = FontWeight.SemiBold) }
     }
 }

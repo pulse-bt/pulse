@@ -637,6 +637,8 @@ async function initDB() {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS badge TEXT DEFAULT '';
     ALTER TABLE users ADD COLUMN IF NOT EXISTS hide_seen BOOLEAN NOT NULL DEFAULT FALSE;
     ALTER TABLE push_tokens ADD COLUMN IF NOT EXISTS session TEXT NOT NULL DEFAULT '';
+    ALTER TABLE push_tokens DROP CONSTRAINT IF EXISTS push_tokens_pkey;
+    CREATE UNIQUE INDEX IF NOT EXISTS push_tokens_owner ON push_tokens (token, user_id);
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -970,15 +972,17 @@ const server = http.createServer(async (req, res) => {
     // PUT /api/push registers this iPhone, DELETE forgets it. "supported" = there is a key for the app's team
     if ((req.method === "PUT" || req.method === "DELETE") && url.pathname === "/api/push") {
       if (!session) return sendJson(res, 401, { error: "Unauthorized" });
-      const { token, topic, team, sandbox } = await readJsonBody(req);
+      const { token, topic, team, sandbox, several } = await readJsonBody(req);
       if (typeof token !== "string" || !/^[0-9a-f]{64,200}$/.test(token)) return sendJson(res, 400, { error: "Bad token" });
       if (req.method === "DELETE") {
         await pool.query("DELETE FROM push_tokens WHERE token = $1 AND user_id = $2", [token, session.id]);
         return sendJson(res, 200, { ok: true });
       }
       if (!/^[A-Za-z0-9.-]{3,155}$/.test(String(topic)) || !/^[A-Z0-9]{10}$/.test(String(team))) return sendJson(res, 400, { error: "Bad app" });
+      // A phone with several accounts gets the pushes of each, otherwise only of the last one
+      if (several !== true) await pool.query("DELETE FROM push_tokens WHERE token = $1 AND user_id <> $2", [token, session.id]);
       await pool.query(
-        "INSERT INTO push_tokens (token, user_id, topic, team, sandbox, session) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (token) DO UPDATE SET user_id = $2, topic = $3, team = $4, sandbox = $5, session = $6",
+        "INSERT INTO push_tokens (token, user_id, topic, team, sandbox, session) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (token, user_id) DO UPDATE SET topic = $3, team = $4, sandbox = $5, session = $6",
         [token, session.id, topic, team, sandbox === true, session.sid]
       );
       return sendJson(res, 200, { ok: true, supported: apnsKeys.has(team) });
@@ -1050,6 +1054,77 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { ok: true });
       }
       return sendJson(res, 404, { error: "Not found" });
+    }
+
+    // POST /api/account/code: a code for a new password goes to the address of the account.
+    // With {email}, a new address: one code to the old mailbox and one to the new, so neither is enough alone
+    if (req.method === "POST" && url.pathname === "/api/account/code") {
+      if (!session || !session.linked || !session.sid) return sendJson(res, 401, { error: "Unauthorized" });
+      if (!mailer) return sendJson(res, 503, { error: "SMTP не настроен на сервере" });
+      const body = await readJsonBody(req, SMALL_BODY);
+      const fresh = String(body.email || "").trim().toLowerCase();
+      const own = (await pool.query("SELECT email FROM users WHERE id = $1", [session.id])).rows[0].email;
+      if (body.email !== undefined) {
+        if (!isEmail(fresh)) return sendJson(res, 400, { error: "Некорректный email" });
+        if (fresh === own) return sendJson(res, 400, { error: "Это и есть твоя почта" });
+        if (await isBanned(fresh)) return sendJson(res, 403, { error: "Эту почту использовать нельзя" });
+        if ((await pool.query("SELECT 1 FROM users WHERE email = $1", [fresh])).rows.length > 0) return sendJson(res, 409, { error: "Эта почта уже занята" });
+      }
+      const wait = `account:${session.id}`, limit = `mail:${session.id}`;
+      if (Date.now() - (codeRateLimit.get(wait) || 0) < 60_000) return sendJson(res, 429, { error: "Новый код можно запросить через минуту" });
+      if (isBlocked(limit, 10)) return sendJson(res, 429, { error: "Слишком много запросов. Попробуй позже" });
+      codeRateLimit.set(wait, Date.now());
+      addFailure(limit, 60 * 60_000);
+      const letters = fresh
+        ? [[`old:${session.id}`, own, "Смена почты Pulse", `Кто-то меняет почту твоего аккаунта Pulse на другую. Если это не ты, никому не говори код и смени пароль.`],
+           [`new:${session.id}:${fresh}`, fresh, "Новая почта Pulse", `Этим кодом ты подтверждаешь новую почту для Pulse. Если это не ты, ничего не делай.`]]
+        : [[`pass:${session.id}`, own, "Смена пароля Pulse", `Если это не ты, никому не говори код и проверь список устройств в настройках Pulse.`]];
+      const sent = await Promise.all(letters.map(async ([key, to, title, text]) => {
+        const code = String(crypto.randomInt(100000, 1000000));
+        emailCodes.set(key, { code, attempts: 0, expiresAt: Date.now() + 10 * 60 * 1000 });
+        try {
+          await mailer.sendMail({ from: `"Pulse Messenger" <${process.env.SMTP_USER}>`, to, subject: `${title}: ${code}`, text: `${title}: ${code}\nКод действует 10 минут. ${text}` });
+          return true;
+        } catch (err) {
+          console.error("SMTP error:", err.code || "unknown");
+          return false;
+        }
+      }));
+      if (sent.includes(false)) {
+        letters.forEach(([key]) => emailCodes.delete(key));
+        codeRateLimit.delete(wait);
+        return sendJson(res, 502, { error: "Не удалось отправить письмо. Попробуй ещё раз" });
+      }
+      const [name, host] = own.split("@");
+      return sendJson(res, 200, { ok: true, to: `${name[0]}•••${name.length > 2 ? name.at(-1) : ""}@${host}` });
+    }
+
+    // PUT /api/account/password {code, password} and /api/account/email {code, fresh, email}: this device stays, the others are signed out
+    if (req.method === "PUT" && (url.pathname === "/api/account/password" || url.pathname === "/api/account/email")) {
+      if (!session || !session.linked || !session.sid) return sendJson(res, 401, { error: "Unauthorized" });
+      const body = await readJsonBody(req, SMALL_BODY);
+      const code = String(body.code || "").trim();
+      if (url.pathname === "/api/account/password") {
+        const password = String(body.password || "");
+        if (password.length < 6) return sendJson(res, 400, { error: "Пароль: минимум 6 символов" });
+        if (!codeMatches(`pass:${session.id}`, code)) return sendJson(res, 400, { error: "Код неверный или устарел" });
+        emailCodes.delete(`pass:${session.id}`);
+        await pool.query("UPDATE users SET password_hash = $1 WHERE id = $2", [hashPassword(password), session.id]);
+        await endSessions(session, session.sid);
+        return sendJson(res, 200, { ok: true });
+      }
+      const email = String(body.email || "").trim().toLowerCase(), keys = [`old:${session.id}`, `new:${session.id}:${email}`];
+      if (!codeMatches(keys[0], code)) return sendJson(res, 400, { error: "Код со старой почты неверный или устарел" });
+      if (!codeMatches(keys[1], String(body.fresh || "").trim())) return sendJson(res, 400, { error: "Код с новой почты неверный или устарел" });
+      if (await isBanned(email)) return sendJson(res, 403, { error: "Эту почту использовать нельзя" });
+      try {
+        await pool.query("UPDATE users SET email = $1 WHERE id = $2", [email, session.id]);
+      } catch {
+        return sendJson(res, 409, { error: "Эта почта уже занята" });
+      }
+      keys.forEach((key) => emailCodes.delete(key));
+      await endSessions(session, session.sid);
+      return sendJson(res, 200, { ok: true, email });
     }
 
     // DELETE /api/account: everything about the person, at once. The name rests like after a rename

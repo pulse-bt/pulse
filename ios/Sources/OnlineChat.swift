@@ -44,17 +44,17 @@ extension MeshManager {
     }
 
     func isMuted(_ username: String) -> Bool {
-        let store = UserDefaults.standard, name = username.lowercased(), until = store.double(forKey: "pulse_until_\(name)")
+        let store = own, name = username.lowercased(), until = store.double(forKey: "pulse_until_\(name)")
         return store.bool(forKey: "pulse_mute_\(name)") && (until == 0 || until > Date().timeIntervalSince1970)
     }
-    func isBlocked(_ username: String) -> Bool { UserDefaults.standard.bool(forKey: "pulse_block_\(username.lowercased())") }
+    func isBlocked(_ username: String) -> Bool { own.bool(forKey: "pulse_block_\(username.lowercased())") }
     var blockedNames: [String] {
-        UserDefaults.standard.dictionaryRepresentation().compactMap { $0.key.hasPrefix("pulse_block_") && $0.value as? Bool == true ? String($0.key.dropFirst(12)) : nil }.sorted()
+        own.dictionaryRepresentation().compactMap { $0.key.hasPrefix("pulse_block_") && $0.value as? Bool == true ? String($0.key.dropFirst(12)) : nil }.sorted()
     }
     /// Zero hours: until it is switched back on
     func setMuted(_ value: Bool, _ username: String, hours: Double = 0) {
-        UserDefaults.standard.set(value && hours > 0 ? Date().timeIntervalSince1970 + hours * 3600 : 0, forKey: "pulse_until_\(username.lowercased())")
-        UserDefaults.standard.set(value, forKey: "pulse_mute_\(username.lowercased())")
+        own.set(value && hours > 0 ? Date().timeIntervalSince1970 + hours * 3600 : 0, forKey: "pulse_until_\(username.lowercased())")
+        own.set(value, forKey: "pulse_mute_\(username.lowercased())")
         objectWillChange.send()
     }
     /// Blocks the person, not the name: every name known to have the same key goes together
@@ -66,7 +66,7 @@ extension MeshManager {
         if value { pump(username) }
         objectWillChange.send()
     }
-    private func flagBlocked(_ value: Bool, _ username: String) { UserDefaults.standard.set(value, forKey: "pulse_block_\(username.lowercased())") }
+    private func flagBlocked(_ value: Bool, _ username: String) { own.set(value, forKey: "pulse_block_\(username.lowercased())") }
 
     /// A blocked person who took another name stays blocked
     private func keepBlocked(_ username: String) {
@@ -185,17 +185,17 @@ extension MeshManager {
                 if envelope.to == old { envelope.to = new }
                 return OutboxItem(id: item.id, to: item.to == old ? new : item.to, envelope: envelope, chat: item.chat == room.id ? chatId : item.chat)
             }
-            Walls.shared.move(room.id, chatId)
+            Walls.of(slot).move(room.id, chatId)
             if isMuted(old) {
-                let until = UserDefaults.standard.double(forKey: "pulse_until_\(old)")
+                let until = own.double(forKey: "pulse_until_\(old)")
                 setMuted(false, old)
                 setMuted(true, new)
-                UserDefaults.standard.set(until, forKey: "pulse_until_\(new)")
+                own.set(until, forKey: "pulse_until_\(new)")
             }
-            if let nick = Nick.of(old) { Nick.set(old, ""); Nick.set(new, nick) }
-            if let timer = UserDefaults.standard.object(forKey: "pulse_timer_\(room.id)") {
-                UserDefaults.standard.set(timer, forKey: "pulse_timer_\(chatId)")
-                UserDefaults.standard.removeObject(forKey: "pulse_timer_\(room.id)")
+            if let nick = Nick.of(old, slot) { Nick.set(old, "", slot); Nick.set(new, nick, slot) }
+            if let timer = own.object(forKey: "pulse_timer_\(room.id)") {
+                own.set(timer, forKey: "pulse_timer_\(chatId)")
+                own.removeObject(forKey: "pulse_timer_\(room.id)")
             }
             if isBlocked(old) { flagBlocked(false, old); flagBlocked(true, new) }
             for group in rooms.compactMap({ peerUsername($0.id) }) where Self.isGroupKey(group) { memberRenamed(old, to: new, group) }
@@ -574,7 +574,7 @@ extension MeshManager {
         let group = Self.isGroupKey(key)
         if !group, !rooms.contains(where: { $0.id == msg.chatId }) {
             _ = openOnlineChat(username: key)
-            if !msg.isFromMe, UserDefaults.standard.string(forKey: Pref.strangers) == "ask", let i = rooms.firstIndex(where: { $0.id == msg.chatId }) { rooms[i].asks = true }
+            if !msg.isFromMe, own.string(forKey: Pref.strangers) == "ask", let i = rooms.firstIndex(where: { $0.id == msg.chatId }) { rooms[i].asks = true }
             DispatchQueue.main.async { self.findRenamed() }
         }
         let isNew = !(messagesByChat[msg.chatId] ?? []).contains { $0.id == msg.id }
@@ -617,7 +617,7 @@ extension MeshManager {
     func markRead(_ chatId: String) {
         guard let i = rooms.firstIndex(where: { $0.id == chatId }), let count = rooms[i].unread, count > 0 else { return }
         rooms[i].unread = 0
-        PushManager.clear(chatId)
+        PushManager.clear("\(slot)|\(chatId)")
         saveHistory()
         let list = (messagesByChat[chatId] ?? []).filter { !$0.isFromMe && $0.kind != "note" }.suffix(count)
         if let user = peerUsername(chatId), !list.isEmpty { sendRead(Array(list), user) }
@@ -635,7 +635,7 @@ extension MeshManager {
         remove(msg.id, in: msg.chatId, fromMe: nil)
         if forBoth, msg.isFromMe || isAdmin(msg.chatId), let user = peerUsername(msg.chatId) {
             sendControl(Envelope(k: "del", r: msg.id), to: user)
-            msg.file.map(FileBox.delete)
+            msg.file.map { FileBox.delete($0, token: token) }
         }
     }
 

@@ -112,11 +112,12 @@ struct Answer {
 }
 
 enum API {
-    static func call(_ method: String, _ path: String, _ body: [String: Any]? = nil) async -> Answer {
+    /// Without a token of its own a request goes out as the account on the screen
+    static func call(_ method: String, _ path: String, _ body: [String: Any]? = nil, token own: String? = nil) async -> Answer {
         guard let url = URL(string: OnlineRelayManager.httpBase + path) else { return Answer(code: 0, json: nil) }
         var req = URLRequest(url: url, timeoutInterval: 30)
         req.httpMethod = method
-        if let token = KeychainHelper.load(key: "pulse_jwt"), !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let token = own ?? Slot.token(Slot.current), !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body = body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try? JSONSerialization.data(withJSONObject: body)

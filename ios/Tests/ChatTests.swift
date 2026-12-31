@@ -186,6 +186,112 @@ final class ChatTests: XCTestCase {
         _ = try await bot("hang")
         try await wait("бот положил трубку", 20) { calls.stage == .idle }
 
+        // A call of the whole group. The bot comes with several devices: half of them make the offer, half wait for ours
+        let many = GroupCall.shared, crew = String(trip.dropFirst(MeshManager.onlinePrefix.count)), gid = String(crew.dropFirst())
+        let hall = GroupCallView().environmentObject(mesh).environmentObject(auth)
+        func crowd(_ path: String = "state") async throws -> [String: Any] { try await bot("group/" + path) }
+        func together(_ n: Int) -> Bool { many.isOn && many.seats.count == n && many.seats.allSatisfy(\.live) }
+        _ = try await crowd("old/\(gid)/iosuser")
+        _ = try await crowd("alien/\(gid)/iosuser")
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        XCTAssertTrue(many.stage == .idle && many.running.isEmpty, "Старый или чужой сигнал сработал")
+        many.join(crew)
+        try await wait("мой звонок", 10) { many.isOn }
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        try await shot(hall, "group-call-alone")
+        let alone = try await crowd()
+        XCTAssertGreaterThan(alone["ring"] as? Int ?? 0, 0, "Вызов не ушёл")
+        _ = try await bot("call/iosuser")
+        try await Task.sleep(nanoseconds: 4_000_000_000)
+        XCTAssertTrue(!calls.isBusy && many.isOn, "Обычный звонок влез в групповой")
+        _ = try await crowd("join/\(gid)/iosuser/2")
+        try await wait("втроём", 45) { together(2) }
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        try await shot(hall, "group-call-three")
+        let three = try await crowd()
+        XCTAssertTrue((three["each"] as? [Int] ?? []).allSatisfy { $0 > 50 } && three["wrong"] as? String == "", "Кто-то не слышит: \(three)")
+        try await wait("видно, кто говорит", 15) { many.seats.contains { many.speaking.contains($0.id) } }
+        _ = try await crowd("quiet")
+        try await wait("тихо", 15) { !many.seats.contains { many.speaking.contains($0.id) } }
+        many.toggleMute()
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        let mute = try await crowd()
+        XCTAssertEqual(mute["mute"] as? Bool, true)
+        many.toggleMute()
+        _ = try await crowd("film")
+        try await wait("видео всех", 60) { together(2) && many.seats.allSatisfy { $0.camera && $0.video != nil } }
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        try await shot(hall, "group-call-video")
+        // The connections break and come back by themselves
+        _ = try await crowd("break")
+        try await wait("обрыв замечен", 45) { many.seats.contains { !$0.live } }
+        try await wait("связь вернулась", 90) { together(2) }
+        _ = try await crowd("one")
+        try await wait("один вышел", 10) { together(1) }
+        many.minimised = true
+        try await shot(MainView().environmentObject(mesh).environmentObject(auth), "group-call-bar")
+        many.minimised = false
+        // The other phone dies without a word
+        _ = try await crowd("vanish")
+        try await wait("пропавший убран", 100) { many.isOn && many.seats.isEmpty }
+        many.leave()
+        XCTAssertFalse(many.isBusy)
+        // Coming and going many times leaves nothing behind
+        _ = try await crowd("join/\(gid)/iosuser/2")
+        try await wait("плашка", 10) { many.running[crew]?.count == 2 }
+        try await shot(NavigationStack { ChatView(chatId: trip) }.environmentObject(mesh).environmentObject(auth), "group-call-join")
+        for round in 0..<4 {
+            many.join(crew)
+            if round % 2 == 0 { try await wait("вход \(round)", 45) { together(2) } } else { try await Task.sleep(nanoseconds: 700_000_000) }
+            many.leave()
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        XCTAssertTrue(!many.isBusy && many.running[crew]?.count == 2)
+        _ = try await crowd("hang")
+        try await wait("звонок кончился", 10) { many.running[crew] == nil }
+        // Eight people with pictures
+        _ = try await crowd("join/\(gid)/iosuser/7")
+        try await wait("семеро", 10) { many.running[crew]?.count == 7 }
+        _ = try await crowd("film")
+        many.join(crew)
+        try await wait("восемь человек", 90) { together(7) }
+        try await Task.sleep(nanoseconds: 10_000_000_000)
+        XCTAssertTrue(together(7), "Кто-то отвалился")
+        try await shot(hall, "group-call-eight")
+        _ = try await crowd("hang")
+        try await wait("все вышли", 15) { many.seats.isEmpty }
+        many.leave()
+        _ = try await crowd("join/\(gid)/iosuser/8")
+        try await wait("полный звонок", 10) { many.running[crew]?.count == 8 }
+        many.join(crew)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertFalse(many.isBusy, "Девятый вошёл")
+        _ = try await crowd("hang")
+        try await wait("пусто", 10) { many.running[crew] == nil }
+        // They call: declined once it is quiet until the next call
+        _ = try await crowd("join/\(gid)/iosuser/2/ring")
+        try await wait("группа звонит", 10) { many.stage == .incoming }
+        try await shot(hall, "group-call-incoming")
+        many.leave()
+        try await Task.sleep(nanoseconds: 7_000_000_000)
+        XCTAssertTrue(!many.isBusy && many.running[crew]?.count == 2, "Звонит снова после отказа")
+        _ = try await crowd("hang")
+        try await Task.sleep(nanoseconds: 6_000_000_000)
+        _ = try await crowd("join/\(gid)/iosuser/2/ring")
+        try await wait("второй вызов", 10) { many.stage == .incoming }
+        many.answer()
+        try await wait("ответили", 45) { together(2) }
+        // Removed from the group in the middle of the call
+        mesh.changeGroup(crew) { $0.memberIds.removeAll { $0 == "echobot" } }
+        try await wait("убранный отключён", 10) { !many.isBusy }
+        mesh.changeGroup(crew) { $0.memberIds.append("echobot") }
+        _ = try await crowd("hang")
+        // An ordinary call still works afterwards
+        calls.start("echobot")
+        try await wait("обычный звонок после группового", 40) { calls.stage == .live }
+        calls.hangUp()
+        try await wait("и он закончен", 20) { calls.stage == .idle }
+
         // Notes stay on the phone
         mesh.sendText("Код от домофона: спросить", in: MeshManager.savedId)
         if let got = back("file") { mesh.forward(got, to: MeshManager.savedId) }
@@ -330,6 +436,133 @@ final class ChatTests: XCTestCase {
         mesh.clearForBoth(chatId: "online_echobot3")
         mesh.sendText("исчезнет", in: "online_echobot3")
         try await wait("очистка у обоих") { mesh.messagesByChat["online_echobot3"]?.contains { $0.isFromMe } != true }
+    }
+
+    /// Two accounts on one phone, both on the line, and nothing of one is ever seen in the other. Runs first: "testA…"
+    func testAccounts() async throws {
+        let chat = "online_helper"
+        let accounts = Accounts.shared, calls = CallCenter.shared
+        func texts(_ who: Account, _ user: String, _ text: String, mine: Bool = false) -> Int {
+            who.mesh.messagesByChat["online_\(user)"]?.filter { $0.isFromMe == mine && $0.text == text }.count ?? 0
+        }
+        func signUp(_ mail: String, _ name: String) async throws -> Account {
+            let home = try XCTUnwrap(accounts.homeFor(mail))
+            home.auth.register(email: mail, password: "secret1", code: "", username: name, displayName: name, crypto: home.mesh.crypto, onSuccess: home.entered)
+            try await wait("вход \(name)") { home.auth.isAuthenticated && home.mesh.onlineRelay.isConnected && home.mesh.myUsername == name }
+            return home
+        }
+        func phone(_ path: String) async throws { _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:8085/\(path)")!) }
+
+        let a = try await signUp("iosone@x.test", "iosone")
+        a.mesh.setBlocked(true, "nobody")
+        a.mesh.setMuted(true, "helper")
+        Nick.set("helper", "Робот")
+        a.mesh.own.set("ask", forKey: Pref.strangers)
+        Walls.shared.set(Wall("dots||20|"), "online_helper")
+        _ = a.mesh.openOnlineChat(username: "helper")
+        a.mesh.sendText("первый", in: chat)
+        try await wait("ответ первому") { texts(a, "helper", "первый") == 1 }
+
+        // A clean account, and the first one is still on the line
+        accounts.add()
+        XCTAssertFalse(accounts.current.auth.isAuthenticated)
+        let b = try await signUp("iostwo@x.test", "iostwo")
+        XCTAssertTrue(accounts.current === b && a.mesh.onlineRelay.isConnected && a.auth.isAuthenticated)
+        XCTAssertEqual(b.mesh.rooms.map(\.id), [MeshManager.savedId])
+        XCTAssertFalse(b.mesh.isBlocked("nobody") || b.mesh.isMuted("helper"))
+        XCTAssertNil(Nick.of("helper"))
+        XCTAssertEqual(Pref.own.string(forKey: Pref.strangers), "chats")
+        XCTAssertEqual(a.mesh.own.string(forKey: Pref.strangers), "ask")
+        XCTAssertNil(Walls.shared.own("online_helper"))
+        XCTAssertNotEqual(a.auth.token, b.auth.token)
+        XCTAssertNotEqual(a.mesh.crypto.publicKeyBase64, b.mesh.crypto.publicKeyBase64)
+        XCTAssertEqual(b.mesh.blockedNames, [])
+
+        // Both write at once while the screen jumps between them
+        _ = b.mesh.openOnlineChat(username: "helper")
+        for n in 0..<12 {
+            accounts.select(n % 2 == 0 ? a : b)
+            a.mesh.sendText("а\(n)", in: chat)
+            b.mesh.sendText("б\(n)", in: chat)
+        }
+        try await wait("все ответы обоим", 90) { (0..<12).allSatisfy { texts(a, "helper", "а\($0)") == 1 && texts(b, "helper", "б\($0)") == 1 } }
+        XCTAssertFalse(a.mesh.messagesByChat.values.joined().contains { $0.text.hasPrefix("б") && $0.text.count <= 3 })
+        XCTAssertFalse(b.mesh.messagesByChat.values.joined().contains { $0.text.hasPrefix("а") && $0.text.count <= 3 })
+
+        // A message for the hidden account arrives at once and only there
+        accounts.select(b)
+        _ = a.mesh.openOnlineChat(username: "echobot")
+        a.mesh.sendText("жду", in: "online_echobot")
+        try await wait("бот ответил первому") { texts(a, "echobot", "жду") == 1 }
+        let before = a.mesh.messagesByChat["online_echobot"]?.count ?? 0
+        try await phone("write/iosone")
+        try await wait("сообщение скрытому аккаунту") { (a.mesh.messagesByChat["online_echobot"]?.count ?? 0) > before }
+        XCTAssertFalse(b.mesh.rooms.contains { $0.id == "online_echobot" })
+        // An answer from its notification leaves from it, whichever account is open
+        PushManager.shared.chosen(a.slot, .reply("online_echobot", "из шторки"))
+        try await wait("ответ из шторки") { texts(a, "echobot", "из шторки") == 1 }
+        XCTAssertFalse(b.mesh.rooms.contains { $0.id == "online_echobot" })
+        XCTAssertTrue(accounts.current === b)
+
+        // They write to each other and share a file: removing it in one leaves it in the other
+        let data = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 7) }), file = VideoMaker.temporary("bin")
+        try data.write(to: file)
+        _ = b.mesh.openOnlineChat(username: "iosone")
+        XCTAssertNil(b.mesh.sendFile(file, kind: "file", name: "Общий.pdf", in: "online_iosone", ttl: .off))
+        func shared(_ who: Account, _ user: String) -> ChatMessage? { who.mesh.messagesByChat["online_\(user)"]?.first { $0.kind == "file" } }
+        try await wait("файл первому") { shared(a, "iostwo") != nil && shared(b, "iosone")?.status.rank ?? 0 >= DeliveryStatus.delivered.rank }
+        XCTAssertEqual(a.mesh.rooms.first { $0.id == "online_iostwo" }?.asks, true)
+        a.mesh.letIn("online_iostwo")
+        try await wait("файл открылся") { shared(a, "iostwo")?.localFile != nil }
+        b.mesh.delete(shared(b, "iosone")!, forBoth: false)
+        XCTAssertEqual(try shared(a, "iostwo")?.localFile.map { try Data(contentsOf: $0) }, data)
+
+        // A call to the hidden account belongs to it, and the account cannot be changed meanwhile
+        try await phone("call/iosone")
+        try await wait("звонок скрытому", 30) { calls.stage == .incoming }
+        XCTAssertTrue(calls.mesh === a.mesh && accounts.current === b)
+        accounts.select(a)
+        XCTAssertTrue(accounts.current === b)
+        try await phone("hang")
+        try await wait("конец звонка", 20) { !calls.isBusy }
+
+        // The same account cannot be added twice, and there is a limit
+        accounts.add()
+        XCTAssertNil(accounts.homeFor("iosone@x.test"))
+        XCTAssertTrue(accounts.current === a && accounts.list.count == 2)
+        accounts.add()
+        let c = try await signUp("iosthree@x.test", "iosthree")
+        accounts.add()
+        XCTAssertTrue(accounts.list.count == Accounts.limit && accounts.current === c)
+        try await shot(MyProfileView().environmentObject(c.mesh).environmentObject(c.auth), "accounts")
+
+        // Signing out of one touches nobody else, and it finds its things again
+        accounts.select(b)
+        Nick.set("helper", "Железка")
+        b.signOut()
+        XCTAssertTrue(!accounts.list.contains { $0 === b } && a.auth.isAuthenticated && c.auth.isAuthenticated)
+        a.mesh.sendText("после", in: chat)
+        try await wait("первый работает") { texts(a, "helper", "после") == 1 }
+        accounts.add()
+        let again = try XCTUnwrap(accounts.homeFor("iostwo@x.test"))
+        XCTAssertEqual(again.slot, b.slot)
+        again.auth.login(email: "iostwo@x.test", password: "secret1", crypto: again.mesh.crypto, onSuccess: again.entered)
+        try await wait("возвращение второго") { again.mesh.myUsername == "iostwo" && again.mesh.onlineRelay.isConnected }
+        XCTAssertFalse(again.auth.waitsForLink)
+        XCTAssertEqual(Nick.of("helper"), "Железка")
+        XCTAssertEqual(texts(again, "helper", "б3", mine: true), 1)
+
+        // What a restart reads: the list, and a token of its own for each
+        XCTAssertEqual(Slot.all, accounts.list.map { $0.slot })
+        XCTAssertEqual(Set(Slot.all.compactMap(Slot.token)).count, 3)
+
+        for account in accounts.list where account !== a { account.signOut() }
+        XCTAssertTrue(accounts.current === a && accounts.list.count == 1)
+        a.mesh.setBlocked(false, "nobody")
+        a.mesh.setMuted(false, "helper")
+        Nick.set("helper", "")
+        a.mesh.own.set("chats", forKey: Pref.strangers)
+        a.signOut()
     }
 
     func testMarks() {

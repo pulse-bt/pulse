@@ -8,6 +8,7 @@ const stats = { live: 0, heard: 0, camera: 0, last: "", width: 0, height: 0, fra
 let now = null;
 
 module.exports = (send, write) => { // send(user, call, signal)
+  const group = require("./group")(send);
   function make(user, call) {
     const pc = new RTCPeerConnection(), me = { user, call, pc, early: [], ready: false };
     const source = new RTCAudioSource(), track = source.createTrack();
@@ -34,6 +35,7 @@ module.exports = (send, write) => { // send(user, call, signal)
 
   http.createServer(async (req, res) => {
     const [, what, user] = req.url.split("/");
+    if (what === "group") return res.end(JSON.stringify(await group.command(user, req.url.split("/").slice(3))));
     if (what === "write") await write(user);
     if (what === "call") {
       close();
@@ -56,6 +58,7 @@ module.exports = (send, write) => { // send(user, call, signal)
   }).listen(8085);
 
   return async (user, call, s) => {
+    if (s.g) return group.signal(user, s);
     console.log("call signal", s.t, s.why || "");
     stats.last = s.t;
     if (s.t === "offer") {

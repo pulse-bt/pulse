@@ -10,7 +10,8 @@ const person = (name, extra) => ({ email: `${name}@x.test`, password: "secret1",
 (async () => {
   const a = await call("POST", "/api/register", person("limit_a"));
   assert.equal(a.status, 200);
-  const token = a.body.token, me = async () => (await call("GET", "/api/user/limit_a")).body;
+  let token = a.body.token;
+  const me = async () => (await call("GET", "/api/user/limit_a")).body;
   assert.equal((await me()).public_key.length, 88);
   assert.equal((await call("POST", "/api/register", person("limit_b", { email: "nope" }))).status, 400);
   assert.equal((await call("POST", "/api/login", { email: "limit_a@x.test", password: "x".repeat(20000) })).status, 413);
@@ -26,8 +27,11 @@ const person = (name, extra) => ({ email: `${name}@x.test`, password: "secret1",
   await call("POST", "/api/login", { email: "limit_a@x.test", password: "secret1", public_key: "x" });
   assert.equal((await me()).public_key, u.public_key);
   const next = key();
-  await call("POST", "/api/login", { email: "limit_a@x.test", password: "secret1", public_key: next });
+  const again = await call("POST", "/api/login", { email: "limit_a@x.test", password: "secret1", public_key: next });
   assert.equal((await me()).public_key, next);
+  // The old sign-in cannot read anything sealed for the new key, so it ends
+  assert.equal((await call("PUT", "/api/profile", { display_name: "Имя" }, token)).status, 401);
+  token = again.body.token;
 
   // A photo-sized message passes; only a flood is stopped
   const send = (payload) => call("POST", "/api/messages/send", { to: "limit_a", payload }, token);

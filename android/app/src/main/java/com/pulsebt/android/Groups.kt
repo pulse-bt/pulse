@@ -3,6 +3,7 @@ package com.pulsebt.android
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -11,6 +12,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.Tag
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PersonAdd
@@ -22,6 +29,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -40,7 +48,22 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 fun memberCount(n: Int): String {
     val tens = n % 100
@@ -115,24 +138,44 @@ fun GroupSheet(store: ChatStore, key: String, onGallery: () -> Unit, onClose: ()
     var adding by remember { mutableStateOf(false) }
     var chosen by remember { mutableStateOf<List<String>>(emptyList()) }
     var leaving by remember { mutableStateOf(false) }
+    var page by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch {
+            val photo = Pictures.forAvatar(context, uri)
+            if (photo == null) store.say("Не удалось открыть фото") else store.changeGroup(key) { it.copy(photo = photo) }
+        }
+    }
     LaunchedEffect(key) { store.peers(key).forEach { store.withPeer(it) } }
 
     Sheet(onClose) {
         if (adding) {
             Title("Добавить людей")
             BigButton("Добавить", chosen.isNotEmpty() && room.members.size + chosen.size <= ChatStore.GROUP_LIMIT) {
-                store.changeGroup(key) { it.copy(members = it.members + chosen) }
+                store.addPeople(key, chosen)
                 chosen = emptyList()
                 adding = false
             }
             PeoplePicker(store, chosen, room.members) { chosen = it }
             return@Sheet
         }
+        if (page.isNotEmpty() && admin) {
+            when (page) {
+                "about" -> AboutPage(store, room) { page = "" }
+                "rights" -> RightsPage(store, room) { page = "" }
+                "topics" -> TopicsPage(store, room) { page = "" }
+                else -> LinkPage(store, room) { page = "" }
+            }
+            return@Sheet
+        }
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Avatar(room.title, store.tone(key), null, 112.dp)
+            Avatar(room.title, store.tone(key), room.photo, 112.dp)
             Text(room.title, Modifier.padding(top = 8.dp), fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
             Text(if (room.left) "Ты больше не в группе" else memberCount(room.members.size), color = soft.quiet)
+            if (room.about.isNotEmpty()) Text(room.about, Modifier.padding(top = 4.dp), fontSize = 15.sp, lineHeight = 20.sp, textAlign = TextAlign.Center)
         }
+        if (admin && room.requests.isNotEmpty()) Requests(store, room)
         if (renaming) {
             SoftField(title, { title = it.take(60) }, "Название")
             BigButton("Сохранить", title.isNotBlank()) { store.changeGroup(key) { it.copy(title = title.trim()) }; renaming = false }
@@ -140,8 +183,14 @@ fun GroupSheet(store: ChatStore, key: String, onGallery: () -> Unit, onClose: ()
         CardGroup {
             if (admin) {
                 CardRow("Изменить название", Icons.Outlined.Edit, onClick = { title = room.title; renaming = !renaming })
-                CardRow("Добавить людей", Icons.Outlined.PersonAdd, onClick = { adding = true })
+                CardRow("Фото группы", Icons.Outlined.PhotoCamera, onClick = { pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
+                if (room.photo != null) CardRow("Убрать фото", Icons.Outlined.Delete, onClick = { store.changeGroup(key) { it.copy(photo = null) } })
+                CardRow("Описание", Icons.Outlined.Info, onClick = { page = "about" })
+                CardRow("Права участников", Icons.Outlined.Tune, onClick = { page = "rights" })
+                CardRow("Темы", Icons.Outlined.Tag, onClick = { page = "topics" })
+                CardRow("Ссылка в группу", Icons.Outlined.Link, onClick = { page = "link" })
             }
+            if (store.may(key, Rights.ADD)) CardRow("Добавить людей", Icons.Outlined.PersonAdd, onClick = { adding = true })
             CardRow("Фото, видео и файлы", Icons.Outlined.PhotoLibrary, onClick = onGallery)
             CardRow("Фон чата", Icons.Outlined.Wallpaper, onClick = { walls = true })
             CardRow(if (muted) "Включить звук" else "Без звука", if (muted) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff, onClick = { store.setMuted(key, !muted) })
@@ -177,6 +226,172 @@ fun GroupSheet(store: ChatStore, key: String, onGallery: () -> Unit, onClose: ()
     }
     if (walls) WallSheet(key, store.tone(key)) { walls = false }
     if (leaving) Ask("Выйти из группы?", "Новые сообщения приходить перестанут, старые останутся.", "Выйти", { leaving = false }) { store.leaveGroup(key); onClose() }
+}
+
+@Composable
+private fun Requests(store: ChatStore, room: OnlineRoom) = CardGroup {
+    val soft = LocalSoft.current
+    room.requests.forEach { user ->
+        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 18.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Avatar(store.name(user), store.tone(user), store.people[user]?.photo, 40.dp)
+            Column(Modifier.weight(1f)) {
+                Text(store.name(user), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("хочет в группу", color = soft.quiet, fontSize = 13.sp)
+            }
+            TextButton({ store.decide(room.user, user, false) }) { Text("Нет", color = soft.quiet) }
+            TextButton({ store.decide(room.user, user, true) }) { Text("Принять") }
+        }
+    }
+}
+
+@Composable
+private fun AboutPage(store: ChatStore, room: OnlineRoom, onDone: () -> Unit) {
+    var about by remember { mutableStateOf(room.about) }
+    Title("Описание")
+    SoftField(about, { about = it.take(300) }, "О чём эта группа", maxLines = 6)
+    BigButton("Сохранить", about.trim() != room.about) { store.changeGroup(room.user) { it.copy(about = about.trim()) }; onDone() }
+}
+
+@Composable
+private fun RightsPage(store: ChatStore, room: OnlineRoom, onDone: () -> Unit) {
+    Title("Права участников")
+    CardGroup {
+        listOf("Писать" to Rights.WRITE, "Добавлять людей" to Rights.ADD, "Закреплять" to Rights.PIN, "Начинать звонок" to Rights.CALL).forEach { (name, right) ->
+            val on = room.rights and right != 0
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable { store.changeGroup(room.user) { it.copy(rights = it.rights xor right) } }.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(name, Modifier.weight(1f))
+                Switch(on, null)
+            }
+        }
+    }
+    Text("Админы могут всё", color = LocalSoft.current.quiet, fontSize = 13.sp)
+    Text("Медленный режим", fontWeight = FontWeight.SemiBold)
+    CardGroup {
+        ChatStore.slowSteps.forEach { step ->
+            Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable { store.changeGroup(room.user) { it.copy(slow = step) } }.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (step == 0) "Выключен" else "Раз в ${store.slowText(step)}", Modifier.weight(1f))
+                if (room.slow == step) Icon(Icons.Rounded.CheckCircle, "Выбрано", tint = LocalSoft.current.brand)
+            }
+        }
+    }
+    BigButton("Готово", true, onDone)
+}
+
+@Composable
+private fun TopicsPage(store: ChatStore, room: OnlineRoom, onDone: () -> Unit) {
+    var title by remember { mutableStateOf("") }
+    val clean = title.trim().replace("|", " ")
+    Title("Темы")
+    if (room.topics.isEmpty()) Text("Темы делят группу на разговоры: «Дача», «Подарки», «Поездка»", color = LocalSoft.current.quiet)
+    else CardGroup {
+        room.topics.forEach { topic ->
+            Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 18.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(topic.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                TextButton({ store.changeGroup(room.user) { it.copy(topics = it.topics.filter { t -> t.id != topic.id }) } }) { Text("Убрать", color = LocalSoft.current.danger) }
+            }
+        }
+    }
+    if (room.topics.size < ChatStore.TOPIC_LIMIT) {
+        SoftField(title, { title = it.take(40) }, "Новая тема")
+        BigButton("Добавить тему", clean.isNotEmpty() && room.topics.none { it.title == clean }) {
+            store.changeGroup(room.user) { it.copy(topics = it.topics + Topic(java.util.UUID.randomUUID().toString().take(8), clean)) }
+            title = ""
+        }
+    }
+    TextButton(onDone, Modifier.fillMaxWidth()) { Text("Готово") }
+}
+
+@Composable
+private fun LinkPage(store: ChatStore, room: OnlineRoom, onDone: () -> Unit) {
+    val soft = LocalSoft.current
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val link = store.linkOf(room.user)
+    Title("Ссылка в группу")
+    if (link == null) {
+        Text("Работает ${ChatStore.LINK_DAYS} дней. Каждого, кто придёт по ссылке, подтвердит админ", color = soft.quiet)
+        BigButton("Создать ссылку", true) { store.newLink(room.user) }
+    } else {
+        val picture = remember(link) { qr(link) }
+        if (picture != null) Box(Modifier.align(Alignment.CenterHorizontally).clip(RoundedCornerShape(20.dp)).background(Color.White).padding(16.dp)) {
+            Image(picture, "QR-код группы", Modifier.size(220.dp), filterQuality = FilterQuality.None)
+        }
+        Text("До ${SimpleDateFormat("d MMMM", Locale("ru")).format(Date(room.linkUntil))}. Вход подтвердит админ", Modifier.fillMaxWidth(), color = soft.quiet, fontSize = 13.sp, textAlign = TextAlign.Center)
+        BigButton("Скопировать ссылку", true) { clipboard.setText(AnnotatedString(link)); store.say("Ссылка скопирована") }
+        CardGroup {
+            CardRow("Поделиться", Icons.Outlined.Link, onClick = {
+                context.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, link), null))
+            })
+            CardRow("Отключить ссылку", Icons.Outlined.Delete, soft.danger, { store.endLink(room.user) })
+        }
+    }
+    TextButton(onDone, Modifier.fillMaxWidth()) { Text("Готово") }
+}
+
+private fun qr(text: String) = try {
+    val bits = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, mapOf(EncodeHintType.MARGIN to 0))
+    val pixels = IntArray(bits.width * bits.height) { if (bits[it % bits.width, it / bits.width]) 0xFF242226.toInt() else 0xFFFFFFFF.toInt() }
+    android.graphics.Bitmap.createBitmap(pixels, bits.width, bits.height, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+} catch (_: Exception) { null }
+
+/** Opened by a link: the name of the group and one button */
+@Composable
+fun JoinSheet(store: ChatStore, link: String, onClose: () -> Unit, onOpen: (String) -> Unit) = Sheet(onClose) {
+    val soft = LocalSoft.current
+    val found = remember(link) { store.invitation(link) }
+    var asked by remember { mutableStateOf(false) }
+    if (found == null || found.until < System.currentTimeMillis()) {
+        Title(if (found == null) "Ссылка не подходит" else "Ссылка больше не работает")
+        Text("Попроси у админа новую", color = soft.quiet)
+        BigButton("Понятно", true, onClose)
+        return@Sheet
+    }
+    val inside = store.room(found.key)?.left == false
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Avatar(found.title, store.tone(found.key), null, 88.dp)
+        Text(found.title, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        Text(if (inside) "Ты уже в этой группе" else if (asked) "Запрос отправлен. Группа появится в чатах, когда админ подтвердит" else "Приглашает @${found.admin}", color = soft.quiet, textAlign = TextAlign.Center)
+    }
+    if (inside) BigButton("Открыть", true) { onClose(); onOpen(found.key) }
+    else if (asked) BigButton("Готово", true, onClose)
+    else BigButton("Попроситься в группу", true) { store.ask(found); asked = true }
+}
+
+/** Who has read my message in a group */
+@Composable
+fun SeenSheet(store: ChatStore, key: String, msg: OnlineMessage, onClose: () -> Unit) = Sheet(onClose) {
+    val soft = LocalSoft.current
+    val others = store.peers(key).filter { it !in msg.seen }
+    val clock = remember { SimpleDateFormat("d MMM, HH:mm", Locale("ru")) }
+    Title("Кто прочитал")
+    if (msg.seen.isNotEmpty()) CardGroup { msg.seen.entries.sortedBy { it.value }.forEach { (user, at) -> SeenRow(store, user, clock.format(Date(at))) } }
+    if (others.isNotEmpty()) {
+        Text("Ещё не прочитали", color = soft.quiet, fontSize = 13.sp)
+        CardGroup { others.forEach { SeenRow(store, it, "") } }
+    }
+}
+
+@Composable
+private fun SeenRow(store: ChatStore, user: String, detail: String) =
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Avatar(store.name(user), store.tone(user), store.people[user]?.photo, 40.dp)
+        Text(store.name(user), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(detail, color = LocalSoft.current.quiet, fontSize = 13.sp)
+    }
+
+/** The topics of a group over its messages */
+@Composable
+fun TopicBar(store: ChatStore, room: OnlineRoom) {
+    val soft = LocalSoft.current
+    val open = store.topic(room.user)
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        (listOf(Topic("", "Все")) + room.topics).forEach { topic ->
+            val on = topic.id == open
+            Box(Modifier.height(40.dp).glass(CircleShape).then(if (on) Modifier.background(store.tone(room.user).fill, CircleShape) else Modifier).clickable { store.openTopic(room.user, topic.id) }.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+                Text(topic.title, color = if (on) Color.White else soft.ink, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            }
+        }
+    }
 }
 
 @Composable

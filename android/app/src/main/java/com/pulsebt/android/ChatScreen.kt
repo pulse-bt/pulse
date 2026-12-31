@@ -156,6 +156,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
     val person = store.people[user]
     val group = if (ChatStore.isGroup(user)) store.room(user) else null
     val call = rememberCaller(user)
+    val callAll = rememberGroupCaller(user)
 
     var text by remember { mutableStateOf(store.rooms.firstOrNull { it.user == user }?.draft ?: "") }
     var replyTo by remember { mutableStateOf<OnlineMessage?>(null) }
@@ -192,8 +193,10 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
         if (count == 0) null else all.filter { !it.mine && it.kind != "note" }.takeLast(count).firstOrNull()?.id
     }
     val picked = all.filter { it.id in chosen }
-    val shown = remember(all, searching, query) {
-        (if (searching && query.isNotBlank()) all.filter { it.text.contains(query.trim(), ignoreCase = true) } else all).asReversed()
+    val topic = if (group != null) store.topic(user) else ""
+    val shown = remember(all, searching, query, topic) {
+        val there = if (topic.isEmpty()) all else all.filter { it.topic == topic }
+        (if (searching && query.isNotBlank()) there.filter { it.text.contains(query.trim(), ignoreCase = true) } else there).asReversed()
     }
 
     var fresh by remember { mutableIntStateOf(0) } // came while older messages were on the screen
@@ -325,7 +328,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                     Modifier.fillMaxSize(), list, reverseLayout = true,
                     contentPadding = PaddingValues(
                         start = 12.dp, end = 12.dp, bottom = with(density) { composerHeight.toDp() } + 4.dp,
-                        top = topInset() + if (searching) 118.dp else 64.dp
+                        top = topInset() + (if (searching) 118.dp else 64.dp) + if (group?.topics?.isNotEmpty() == true) 46.dp else 0.dp
                     )
                 ) {
                     if (store.typing.containsKey(user)) item(key = "typing") { Box(Modifier.padding(top = 6.dp)) {
@@ -428,10 +431,13 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
                         }
                     }
                     if (!saved && group == null) GlassButton("Позвонить", tone.text(), call) { Turning("call", Calls.busy && Calls.user == user, "Позвонить", it) }
+                    if (group != null && store.may(user, Rights.CALL)) GlassButton("Позвонить всем", tone.text(), callAll) { Turning("call", false, "Позвонить всем", it) }
                     GlassButton(if (searching) "Закрыть поиск" else "Поиск в чате", tone.text(), { searching = !searching; query = "" }) {
                         Turning("search", searching, if (searching) "Закрыть поиск" else "Поиск в чате", it)
                     }
                 }
+                if (group != null) GroupCallBar(store, user)
+                if (group != null && group.topics.isNotEmpty()) TopicBar(store, group)
                 store.room(user)?.pinnedId?.let { id -> all.firstOrNull { it.id == id } }?.let { msg ->
                     Row(Modifier.fillMaxWidth().height(44.dp).glass(CircleShape).clickable(onClickLabel = "Показать закреплённое") {
                         val at = shown.indexOfFirst { it.id == msg.id }
@@ -458,6 +464,7 @@ fun ChatScreen(store: ChatStore, voice: Voice, user: String, onPerson: (String) 
 
             // Composer
             if (group?.left == true) Text("Ты больше не в этой группе", Modifier.align(Alignment.BottomCenter).onSizeChanged { composerHeight = it.height }.navigationBarsPadding().padding(18.dp), color = soft.quiet)
+            else if (group != null && !store.may(user, Rights.WRITE)) Text("Писать могут только админы", Modifier.align(Alignment.BottomCenter).onSizeChanged { composerHeight = it.height }.navigationBarsPadding().padding(18.dp), color = soft.quiet)
             else Column(
                 Modifier.align(Alignment.BottomCenter).onSizeChanged { composerHeight = it.height }
                     .windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = 12.dp, vertical = 8.dp),
@@ -990,6 +997,9 @@ private fun Bubble(
     val quiet = if (msg.mine && !bare) Color.White.copy(alpha = 0.85f) else soft.quiet
     var menu by remember { mutableStateOf(false) }
     var burst by remember { mutableStateOf(false) }
+    val counted = msg.mine && msg.kind != "note" && msg.kind != "call" && msg.status >= Status.SENT && ChatStore.isGroup(user)
+    var readers by remember { mutableStateOf(false) }
+    if (readers) SeenSheet(store, user, msg) { readers = false }
     val love = {
         val emoji = Pref.tap
         burst = emoji == "❤️" && msg.reactions["me"] != emoji && !Pref.calm
@@ -1026,6 +1036,7 @@ private fun Bubble(
                                 "photo" -> onPhoto(msg)
                                 "video", "file" -> onOpen()
                                 "call" -> onCall()
+                                "text" -> if (counted) readers = true
                                 "circle" -> if (store.isHere(msg)) { voice.stopPlaying(); watching = !watching } else store.download(user, msg.id)
                             }
                         }, onLongClick = { menu = true }, onLongClickLabel = "Действия с сообщением",
@@ -1111,10 +1122,11 @@ private fun Bubble(
                         if (msg.mine && msg.status >= Status.SENT) DropdownMenuItem({ Text("Изменить") }, { menu = false; onEdit() }, leadingIcon = { Icon(Icons.Outlined.Edit, null) })
                     }
                     if (msg.kind == "sticker" && msg.sticker < 0) DropdownMenuItem({ Text("Добавить к своим") }, { menu = false; store.keepSticker(msg) }, leadingIcon = { Icon(Icons.Outlined.EmojiEmotions, null) })
-                    if (!LocalSaved.current) store.room(user)?.let { room ->
+                    if (!LocalSaved.current && (!ChatStore.isGroup(user) || store.may(user, Rights.PIN))) store.room(user)?.let { room ->
                         val pinned = room.pinnedId == msg.id
                         DropdownMenuItem({ Text(if (pinned) "Открепить" else "Закрепить") }, { menu = false; store.pin(user, if (pinned) null else msg) }, leadingIcon = { Icon(Icons.Outlined.PushPin, null) })
                     }
+                    if (counted) DropdownMenuItem({ Text("Кто прочитал") }, { menu = false; readers = true }, leadingIcon = { Icon(Icons.Outlined.Person, null) })
                     if (store.isHere(msg)) DropdownMenuItem({ Text("Поделиться") }, { menu = false; shareFile(context, store, msg) }, leadingIcon = { Icon(Icons.Outlined.Share, null) })
                     if (store.canForward(msg)) DropdownMenuItem({ Text("Переслать") }, { menu = false; onForward() }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Forward, null) })
                     DropdownMenuItem({ Text("Выбрать") }, { menu = false; onChoose() }, leadingIcon = { Icon(Icons.Outlined.CheckCircle, null) })

@@ -23,18 +23,27 @@ final class AuthManager: ObservableObject {
 
     static var device: [String: Any] { ["name": UIDevice.current.model + ", iOS " + UIDevice.current.systemVersion, "platform": "ios"] }
 
-    init() {
+    let slot: String
+    private var own: UserDefaults { Slot.defaults(slot) }
+
+    init(slot: String = "") {
+        self.slot = slot
         guard let token = token, !token.isEmpty else { return }
         isAuthenticated = true
-        email = KeychainHelper.load(key: "pulse_email") ?? ""
-        waitsForLink = UserDefaults.standard.bool(forKey: "pulse_waits_link")
+        email = load("pulse_email") ?? ""
+        waitsForLink = own.bool(forKey: "pulse_waits_link")
     }
 
-    var token: String? { KeychainHelper.load(key: "pulse_jwt") }
+    var token: String? { Slot.token(slot) }
+
+    private func load(_ name: String) -> String? { KeychainHelper.load(key: Slot.key(name, slot)) }
+    private func keep(_ value: String, _ name: String) { KeychainHelper.save(value, key: Slot.key(name, slot)) }
+    /// Always as this account, whichever is on the screen
+    private func api(_ method: String, _ path: String, _ body: [String: Any]? = nil) async -> Answer { await API.call(method, path, body, token: token ?? "") }
 
     /// Erases the session on this phone. The key stays, so the next sign-in here needs no other device
     func logout() {
-        for key in ["pulse_jwt", "pulse_email", "pulse_backup_secret"] { KeychainHelper.delete(key: key) }
+        for key in ["pulse_jwt", "pulse_email", "pulse_backup_secret"] { KeychainHelper.delete(key: Slot.key(key, slot)) }
         setWaiting(false)
         isAuthenticated = false
         isAdmin = false
@@ -43,7 +52,7 @@ final class AuthManager: ObservableObject {
 
     /// Also tells the server, so that this phone leaves the list of devices
     func signOut() {
-        PushManager.shared.forget()
+        PushManager.shared.forget(token ?? "")
         if let token = token, let sid = Self.session(of: token) {
             var req = URLRequest(url: URL(string: "\(OnlineRelayManager.httpBase)/api/sessions/\(sid)")!, timeoutInterval: 15)
             req.httpMethod = "DELETE"
@@ -64,13 +73,13 @@ final class AuthManager: ObservableObject {
 
     private func setWaiting(_ on: Bool) {
         waitsForLink = on
-        UserDefaults.standard.set(on, forKey: "pulse_waits_link")
+        own.set(on, forKey: "pulse_waits_link")
     }
 
     private func ask(_ method: String, _ path: String, _ body: [String: Any]) async -> Answer {
         isLoading = true
         statusMessage = ""
-        let answer = await API.call(method, path, body)
+        let answer = await api(method, path, body)
         isLoading = false
         if answer.banned { isBanned = true } else { statusMessage = answer.error ?? "" }
         return answer
@@ -107,11 +116,12 @@ final class AuthManager: ObservableObject {
 
     private func finish(_ answer: Answer, _ email: String, _ password: String, _ crypto: CryptoHelper, _ onSuccess: (SignedIn) -> Void) {
         guard answer.ok, let token = answer.dict["token"] as? String, let user = answer.dict["user"] as? [String: Any] else { return }
-        KeychainHelper.save(token, key: "pulse_jwt")
-        KeychainHelper.save(email, key: "pulse_email")
-        KeychainHelper.save(password, key: "pulse_backup_secret")
+        keep(token, "pulse_jwt")
+        keep(email, "pulse_email")
+        keep(password, "pulse_backup_secret")
         crypto.remember(account: email)
         self.email = email
+        Accounts.shared.remember(slot, email)
         setWaiting(answer.dict["linked"] as? Bool == false)
         isAuthenticated = true
         func text(_ key: String) -> String { user[key] as? String ?? "" }
@@ -127,13 +137,13 @@ final class AuthManager: ObservableObject {
         guard let old = token else { return false }
         var upgraded = false
         if Self.session(of: old) == nil {
-            let answer = await API.call("POST", "/api/session", ["device": Self.device])
+            let answer = await api("POST", "/api/session", ["device": Self.device])
             guard answer.ok, let fresh = answer.dict["token"] as? String, token == old else { return false }
-            KeychainHelper.save(fresh, key: "pulse_jwt")
+            keep(fresh, "pulse_jwt")
             crypto.remember(account: email)
             upgraded = true
         }
-        let answer = await API.call("GET", "/api/session")
+        let answer = await api("GET", "/api/session")
         guard answer.ok else { return upgraded }
         isAdmin = ["owner", "admin"].contains(answer.dict["role"] as? String ?? "")
         if waitsForLink, answer.dict["linked"] as? Bool == true { takeKey(answer, crypto) }
@@ -157,8 +167,46 @@ final class AuthManager: ObservableObject {
         return answer.ok
     }
 
+    // A new password or address. The copy of the chats is sealed with both, so it is sealed again
+
+    func askAccountCode(newEmail: String?) async -> (to: String, error: String?) {
+        let answer = await api("POST", "/api/account/code", newEmail.map { ["email": $0] } ?? [:])
+        return (answer.dict["to"] as? String ?? "", answer.error)
+    }
+
+    private func openCopy() async -> Data? {
+        let answer = await api("GET", "/api/backup")
+        guard let key = backupKey, let sealed = (answer.dict["encrypted_blob"] as? String).flatMap({ Data(base64Encoded: $0) }), let box = try? AES.GCM.SealedBox(combined: sealed) else { return nil }
+        return try? AES.GCM.open(box, using: key)
+    }
+    private func sealCopy(_ copy: Data?) async {
+        guard let copy = copy, let key = backupKey, let sealed = try? AES.GCM.seal(copy, using: key).combined else { return }
+        _ = await api("PUT", "/api/backup", ["encrypted_blob": sealed.base64EncodedString()])
+    }
+
+    func changePassword(code: String, password: String) async -> String? {
+        let copy = await openCopy()
+        let answer = await api("PUT", "/api/account/password", ["code": code, "password": password])
+        guard answer.ok else { return answer.error }
+        keep(password, "pulse_backup_secret")
+        await sealCopy(copy)
+        return nil
+    }
+
+    func changeEmail(code: String, fresh: String, newEmail: String, crypto: CryptoHelper) async -> String? {
+        let copy = await openCopy()
+        let answer = await api("PUT", "/api/account/email", ["code": code, "fresh": fresh, "email": newEmail])
+        guard answer.ok else { return answer.error }
+        email = answer.dict["email"] as? String ?? newEmail
+        keep(email, "pulse_email")
+        crypto.remember(account: email)
+        Accounts.shared.remember(slot, email)
+        await sealCopy(copy)
+        return nil
+    }
+
     func deleteAccount(password: String) async -> String? {
-        let answer = await API.call("DELETE", "/api/account", ["password": password])
+        let answer = await api("DELETE", "/api/account", ["password": password])
         return answer.error
     }
 
@@ -169,8 +217,8 @@ final class AuthManager: ObservableObject {
         body["avatar_photo"] = avatarPhotoBase64
         body["badge"] = badge
         Task {
-            let answer = await API.call("PUT", "/api/profile", body)
-            if let token = answer.dict["token"] as? String { KeychainHelper.save(token, key: "pulse_jwt") }
+            let answer = await api("PUT", "/api/profile", body)
+            if let token = answer.dict["token"] as? String { keep(token, "pulse_jwt") }
             completion(answer.error)
         }
     }
@@ -180,7 +228,7 @@ final class AuthManager: ObservableObject {
     /// Encrypted on the device with a key made from the password. The server sees the password at sign-in,
     /// so this protects against a database leak, not against the server itself.
     private var backupKey: SymmetricKey? {
-        KeychainHelper.load(key: "pulse_backup_secret").map { SymmetricKey(data: SHA256.hash(data: Data("PulseZKBackup:\(email):\($0)".utf8))) }
+        load("pulse_backup_secret").map { SymmetricKey(data: SHA256.hash(data: Data("PulseZKBackup:\(email):\($0)".utf8))) }
     }
 
     func uploadEncryptedBackup(historyData: Data) {
@@ -190,7 +238,7 @@ final class AuthManager: ObservableObject {
         }
         statusMessage = "Сохраняем…"
         Task {
-            let answer = await API.call("PUT", "/api/backup", ["encrypted_blob": sealed.base64EncodedString()])
+            let answer = await api("PUT", "/api/backup", ["encrypted_blob": sealed.base64EncodedString()])
             statusMessage = answer.error ?? "Копия сохранена"
         }
     }
@@ -202,7 +250,7 @@ final class AuthManager: ObservableObject {
         }
         statusMessage = "Загружаем…"
         Task {
-            let answer = await API.call("GET", "/api/backup")
+            let answer = await api("GET", "/api/backup")
             guard let sealed = (answer.dict["encrypted_blob"] as? String).flatMap({ Data(base64Encoded: $0) }) else {
                 statusMessage = answer.code == 0 ? answer.error ?? "" : "Копии на сервере нет"
                 return

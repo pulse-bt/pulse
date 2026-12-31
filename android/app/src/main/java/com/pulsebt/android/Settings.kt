@@ -52,7 +52,10 @@ import kotlin.concurrent.thread
 /** What the person chose in the settings. Compose sees every change. */
 object Pref {
     private lateinit var app: Context
-    private val prefs get() = app.getSharedPreferences("pulse_prefs", Context.MODE_PRIVATE)
+    private val prefs get() = file("")
+    /** These belong to an account, the rest to the phone */
+    private val personal get() = setOf(CALLS, UNSEEN, WHO, STRANGERS, ADDS)
+    private fun file(key: String, slot: String = Accounts.slot) = app.getSharedPreferences("pulse_prefs" + if (key in personal) Accounts.suffix(slot) else "", Context.MODE_PRIVATE)
     private var turn by mutableIntStateOf(0)
 
     const val CALLS = "calls_on"
@@ -65,22 +68,29 @@ object Pref {
     const val UNSEEN = "hide_seen"
     const val SECRET = "no_shots"
     const val DENSE = "dense"
+    const val THRIFT = "calls_thrift"
+    const val WHO = "calls_who"
+    const val STRANGERS = "strangers"
+    const val ADDS = "adds"
 
     fun start(context: Context) { app = context }
 
-    fun on(key: String): Boolean {
+    fun text(key: String, slot: String = Accounts.slot): String { turn; return file(key, slot).getString(key, if (key == ADDS) "all" else "chats")!! }
+    private fun write(key: String, value: String) { file(key).edit().putString(key, value).apply(); turn++ }
+
+    fun on(key: String, slot: String = Accounts.slot): Boolean {
         turn
-        return prefs.getBoolean(key, key == CALLS || key == LOW || key == PREVIEW)
+        return file(key, slot).getBoolean(key, key == CALLS || key == LOW || key == PREVIEW)
     }
 
-    fun set(key: String, on: Boolean) {
-        prefs.edit().putBoolean(key, on).apply()
+    fun set(key: String, on: Boolean, slot: String = Accounts.slot) {
+        file(key, slot).edit().putBoolean(key, on).apply()
         turn++
     }
 
     var who: String
-        get() { turn; return prefs.getString("calls_who", "chats")!! }
-        set(value) { prefs.edit().putString("calls_who", value).apply(); turn++ }
+        get() = text(WHO)
+        set(value) = write(WHO, value)
 
     /** Letters of the messages, in sp */
     var letters: String
@@ -89,13 +99,13 @@ object Pref {
 
     /** What happens to a first message of a stranger: chats, ask */
     var strangers: String
-        get() { turn; return prefs.getString("strangers", "chats")!! }
-        set(value) { prefs.edit().putString("strangers", value).apply(); turn++ }
+        get() = text(STRANGERS)
+        set(value) = write(STRANGERS, value)
 
     /** Who can add me to a group: all, chats */
     var adds: String
-        get() { turn; return prefs.getString("adds", "all")!! }
-        set(value) { prefs.edit().putString("adds", value).apply(); turn++ }
+        get() = text(ADDS)
+        set(value) = write(ADDS, value)
 
     /** Corners of the messages, in dp */
     var corners: String
@@ -240,6 +250,7 @@ private fun Main(store: ChatStore, theme: String, version: String, onTheme: (Str
                     SwitchRow("Ждать звонки в фоне", Icons.Outlined.Bedtime, Calls.background, if (Calls.background) "Включено. Тратит батарею" else "Выключено") { if (it) warning = true else Calls.background = false }
                     if (Calls.background) SwitchRow("Выключать при низком заряде", Icons.Outlined.BatteryAlert, Pref.on(Pref.LOW), "Когда останется меньше 20%") { Pref.set(Pref.LOW, it) }
                     SwitchRow("Скрывать мой IP", Icons.Outlined.VisibilityOff, Pref.on(Pref.HIDE), "Звонок пойдёт через сервер Pulse", moving = { Turning("eye", Pref.on(Pref.HIDE), null, soft.ink) }) { Pref.set(Pref.HIDE, it) }
+                    SwitchRow("Экономить трафик", Icons.Outlined.DataUsage, Pref.on(Pref.THRIFT), "Видео в групповом звонке меньше и проще") { Pref.set(Pref.THRIFT, it) }
                     ChoiceRow("Кто может звонить", Icons.Outlined.People, Pref.who, listOf("all" to "Все", "chats" to "Мои чаты", "nobody" to "Никто")) { Pref.who = it }
                 }
             }
@@ -295,6 +306,15 @@ private fun Main(store: ChatStore, theme: String, version: String, onTheme: (Str
             }
         }
         if (copyNote.isNotEmpty()) Hint(copyNote)
+        var changing by remember { mutableStateOf<Boolean?>(null) } // true: the address
+        changing?.let { AccountSheet(auth, it) { changing = null } }
+        if (signedIn) {
+            Section("Аккаунт")
+            CardGroup {
+                CardRow("Сменить пароль", Icons.Outlined.Key, onClick = { changing = false }) { Arrow() }
+                CardRow("Сменить почту", Icons.Outlined.Mail, onClick = { changing = true }) { Arrow() }
+            }
+        }
         Spacer(Modifier.height(8.dp))
         CardGroup {
             CardRow(if (signedIn) "Выйти" else "Войти в аккаунт", Icons.AutoMirrored.Outlined.Logout, if (signedIn) soft.danger else soft.ink, { if (signedIn) leaving = true else auth.logout() })
@@ -312,7 +332,7 @@ private fun Main(store: ChatStore, theme: String, version: String, onTheme: (Str
             BigButton("Не сейчас", soft = true) { warning = false }
         }
     }
-    if (leaving) Ask("Выйти из аккаунта?", "Чаты останутся на телефоне и откроются, когда ты войдёшь снова.", "Выйти", { leaving = false }) { store.signOut(); auth.signOut() }
+    if (leaving) Ask("Выйти из аккаунта?", "Чаты останутся на телефоне и откроются, когда ты войдёшь снова.", "Выйти", { leaving = false }) { store.signOut(); auth.signOut(); Accounts.leave(Accounts.current) }
     if (restoring) Ask("Восстановить чаты?", "Чаты на телефоне заменятся сохранённой копией.", "Восстановить", { restoring = false }) {
         copyNote = "Загружаем…"
         auth.loadBackup { data, text -> copyNote = if (data != null && !store.restore(data)) "Эта копия сделана на iPhone, здесь её открыть нельзя" else text }
@@ -350,7 +370,7 @@ private fun DeleteAccount(store: ChatStore, onClose: () -> Unit) {
                 store.auth.deleteAccount(password) { problem ->
                     busy = false
                     error = problem
-                    if (problem == null) { onClose(); store.erase(); store.auth.logout() }
+                    if (problem == null) { onClose(); store.erase(); store.auth.logout(); Accounts.leave(Accounts.current) }
                 }
             }
             BigButton("Отмена", soft = true, onClick = onClose)
@@ -636,6 +656,58 @@ private fun Signs(text: String?) = Box(Modifier.fillMaxWidth().background(LocalS
     Text(text ?: "…", fontSize = 26.sp, lineHeight = 36.sp, textAlign = TextAlign.Center)
 }
 
+/** A new password by a code from the mail, or a new address by two codes */
+@Composable
+private fun AccountSheet(auth: AuthManager, address: Boolean, onClose: () -> Unit) {
+    val soft = LocalSoft.current
+    var step by remember { mutableIntStateOf(0) }
+    var to by remember { mutableStateOf("") }
+    var mail by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    var fresh by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var again by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val digits = KeyboardOptions(keyboardType = KeyboardType.Number)
+    val done: (String?) -> Unit = { busy = false; error = it; if (it == null) step = 2 }
+    ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = soft.paper) {
+        Column(Modifier.imePadding().padding(horizontal = 22.dp).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(if (step == 2) (if (address) "Почта изменена" else "Пароль изменён") else if (address) "Сменить почту" else "Сменить пароль", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+            when (step) {
+                0 -> {
+                    Text(if (address) "Отправим код на старую и на новую почту" else "Отправим код на почту аккаунта", color = soft.quiet)
+                    if (address) SoftField(mail, { mail = it.trim() }, "Новая почта", keyboard = KeyboardOptions(keyboardType = KeyboardType.Email))
+                }
+                1 -> {
+                    Text(if (address) "Код действует 10 минут" else "Код отправлен на $to и действует 10 минут", color = soft.quiet)
+                    SoftField(code, { code = it.filter(Char::isDigit).take(6) }, if (address) "Код с $to" else "Код из письма", keyboard = digits)
+                    if (address) SoftField(fresh, { fresh = it.filter(Char::isDigit).take(6) }, "Код с новой почты", keyboard = digits)
+                    else {
+                        SoftField(password, { password = it }, "Новый пароль, от 6 символов", keyboard = secret, visual = PasswordVisualTransformation())
+                        SoftField(again, { again = it }, "Ещё раз", keyboard = secret, visual = PasswordVisualTransformation())
+                        if (again.isNotEmpty() && again != password) Text("Пароли не совпадают", color = soft.danger, fontSize = 13.sp)
+                    }
+                    Text("На других устройствах нужно будет войти заново", color = soft.quiet, fontSize = 13.sp)
+                }
+                else -> Text("Этот телефон остался в аккаунте, остальные вышли", color = soft.quiet)
+            }
+            error?.let { Text(it, color = soft.danger, fontSize = 13.sp) }
+            when (step) {
+                0 -> BigButton("Отправить код", !busy && (!address || "@" in mail)) {
+                    busy = true
+                    auth.askAccountCode(mail.takeIf { address }) { where, problem -> busy = false; error = problem; if (problem == null) { to = where ?: ""; step = 1 } }
+                }
+                1 -> BigButton("Сменить", !busy && code.length == 6 && if (address) fresh.length == 6 else password.length >= 6 && password == again) {
+                    busy = true
+                    if (address) auth.changeEmail(code, fresh, mail, done) else auth.changePassword(code, password, done)
+                }
+                else -> BigButton("Готово", soft = true, onClick = onClose)
+            }
+        }
+    }
+}
+
 @Composable
 fun LinkScreen(store: ChatStore) {
     val soft = LocalSoft.current
@@ -658,7 +730,7 @@ fun LinkScreen(store: ChatStore) {
             SoftField(password, { password = it }, "Пароль ещё раз", keyboard = secret, visual = PasswordVisualTransformation())
             BigButton("Войти без другого устройства", password.isNotEmpty() && !auth.isLoading.value, danger = true) { auth.startFresh(password) { store.relay.connect() } }
         } else TextButton({ replacing = true }) { Text("Другого устройства нет") }
-        TextButton({ store.signOut(); auth.signOut() }) { Text("Выйти", color = soft.danger) }
+        TextButton({ store.signOut(); auth.signOut(); Accounts.leave(Accounts.current) }) { Text("Выйти", color = soft.danger) }
     }
 }
 
@@ -671,7 +743,7 @@ fun LetInSheet(store: ChatStore, request: LinkRequest) {
     val close = { store.linkRequest = null }
     fun run(method: String, action: String, body: JSONObject?) {
         busy = true
-        Api.call(method, "/api/sessions/${request.id}$action", body) { answer ->
+        store.auth.api(method, "/api/sessions/${request.id}$action", body) { answer ->
             busy = false
             error = answer.error
             if (answer.ok) { store.countDevices(); close() }
@@ -680,7 +752,7 @@ fun LetInSheet(store: ChatStore, request: LinkRequest) {
     ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = soft.paper) {
         Column(Modifier.padding(horizontal = 22.dp).padding(bottom = 32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Новый вход в аккаунт", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-            Text(request.name, color = soft.quiet)
+            Text(if (Accounts.list.size > 1) "${request.name}, @${store.username}" else request.name, color = soft.quiet)
             Signs(store.crypto.linkCode(request.key))
             Text("Впускай, только если это ты и на том экране такие же знаки. Если это не ты, отклони и смени пароль.", color = soft.quiet, fontSize = 13.sp, textAlign = TextAlign.Center)
             error?.let { Text(it, color = soft.danger, fontSize = 13.sp) }

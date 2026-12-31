@@ -476,7 +476,7 @@ fun LinkText(text: String, color: Color, size: TextUnit, line: TextUnit, modifie
             if (up.position.x > at.getLineRight(line1)) return@awaitEachGesture
             val hit = marked.getStringAnnotations(at.getOffsetForPosition(up.position), at.getOffsetForPosition(up.position)).firstOrNull() ?: return@awaitEachGesture
             up.consume()
-            if (hit.tag == "hidden") shown = true else if (hit.tag == "user") open(hit.item) else try {
+            if (hit.tag == "hidden") shown = true else if (hit.tag == "user") open(hit.item) else if (hit.item.startsWith(ChatStore.LINK)) MainActivity.join.value = hit.item else try {
                 context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(hit.item)))
             } catch (_: Exception) {
             }

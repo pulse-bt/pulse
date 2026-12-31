@@ -153,12 +153,13 @@ struct ChatView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
                     if chosen.isEmpty { header } else { choiceBar }
+                    if group != nil { GroupCallBar(key: user, tone: tone) }
                     if let msg = pinned { pinBar(msg) { withAnimation { proxy.scrollTo(row(msg.id), anchor: .center) } } }
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { if mesh.isBlocked(user) { blockedBar } else if mesh.rooms.first(where: { $0.id == chatId })?.asks == true { askBar } else { composer } }
             .onAppear {
-                ttl = TTLOption(rawValue: UserDefaults.standard.integer(forKey: "pulse_timer_\(chatId)")) ?? .off
+                ttl = TTLOption(rawValue: mesh.own.integer(forKey: "pulse_timer_\(chatId)")) ?? .off
                 if let id = mesh.jump, mesh.message(id, in: chatId) != nil {
                     mesh.jump = nil
                     // Rows get their real height only once drawn, so once more a little later
@@ -358,6 +359,9 @@ struct ChatView: View {
                 if !user.isEmpty && group == nil {
                     Button { focused = false; CallCenter.shared.start(user) } label: { GlassMotion(name: "call", play: .turn(callCenter.isBusy && callCenter.user == user), tint: tone.text) }.accessibilityLabel("Позвонить")
                 }
+                if let group = group, group.left != true {
+                    Button { focused = false; GroupCall.shared.join(user) } label: { GlassMotion(name: "call", play: .turn(false), tint: tone.text) }.accessibilityLabel("Позвонить всем")
+                }
                 Button { withAnimation(.snappy) { searching.toggle(); query = "" } } label: {
                     GlassMotion(name: "search", play: .turn(searching), tint: tone.text)
                 }
@@ -537,7 +541,7 @@ struct ChatView: View {
                         if UIImagePickerController.isSourceTypeAvailable(.camera) {
                             Button { shoot { shooting = true } } label: { Label("Снять", systemImage: "camera") }.disabled(preparing)
                         }
-                        Picker(selection: Binding(get: { ttl }, set: { ttl = $0; UserDefaults.standard.set($0.rawValue, forKey: "pulse_timer_\(chatId)") })) {
+                        Picker(selection: Binding(get: { ttl }, set: { ttl = $0; mesh.own.set($0.rawValue, forKey: "pulse_timer_\(chatId)") })) {
                             ForEach(TTLOption.allCases) { Text($0.label).tag($0) }
                         } label: { Label("Самоуничтожение", systemImage: "timer") }
                             .pickerStyle(.menu)

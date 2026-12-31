@@ -176,6 +176,7 @@ struct MyProfileView: View {
                     CardGroup { Button { editing = true } label: { CardRow(title: "Изменить профиль и цвет", icon: "paintpalette") } }
                     if !mesh.extraUsernames.isEmpty { ExtraNames(names: mesh.extraUsernames) }
                     if mesh.myBadges.count > 1 { badges }
+                    AccountList()
                 }
             }
             .buttonStyle(.plain)

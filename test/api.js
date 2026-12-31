@@ -262,6 +262,58 @@ const person = async (name) => (await call("GET", "/api/user/" + name)).body;
   assert.equal((await call("DELETE", "/api/bans", { id: evilId }, owner)).body.username, "evil");
   assert.equal((await login("evil", { device: device("x") })).status, 200);
 
+  // A new password and a new address, both by codes. This device stays, the others go
+  const mova = await join("mova"), other = (await login("mova", { device: device("Второй"), public_key: undefined })).body.token;
+  const w = live(mova);
+  await w.next("auth_ok");
+  assert.equal((await call("POST", "/api/account/code", {})).status, 401);
+  assert.equal((await call("POST", "/api/account/code", {}, other)).status, 401); // not let in yet
+  const before = mails.length, first = await call("POST", "/api/account/code", {}, mova);
+  assert.deepEqual([first.status, first.body.to, mails.length, mails.at(-1).to], [200, "m•••a@x.test", before + 1, "mova@x.test"]);
+  assert.equal((await call("POST", "/api/account/code", {}, mova)).status, 429);
+  const good = code("mova@x.test"), bad = good === "123456" ? "654321" : "123456";
+  const setPass = (body, token = mova) => call("PUT", "/api/account/password", body, token);
+  assert.equal((await setPass({ code: good, password: "123" })).status, 400);
+  assert.equal((await setPass({ code: bad, password: "secret9" })).status, 400);
+  assert.equal((await setPass({ code: good, password: "secret9" }, dana)).status, 400); // the code belongs to one account
+  assert.equal((await setPass({ code: good, password: "secret9" }, "")).status, 401);
+  assert.equal((await setPass({ code: good, password: "secret9" })).status, 200);
+  assert.equal((await setPass({ code: good, password: "secret8" })).status, 400); // once
+  assert.equal((await call("GET", "/api/sessions", null, mova)).body.length, 1);
+  assert.equal((await call("GET", "/api/session", null, other)).status, 401);
+  assert.equal((await login("mova")).status, 401);
+  assert.equal((await login("mova", { password: "secret9" })).status, 200);
+  // One phone with two accounts gets the pushes of both, a phone that changed hands only of the last
+  const apple = "ab".repeat(32), push = (body, token) => call("PUT", "/api/push", { token: apple, topic: "com.x.y", team: "ABCDE12345", ...body }, token);
+  const owners = async () => (await sql("SELECT u.username FROM push_tokens p JOIN users u ON u.id = p.user_id WHERE p.token = $1 ORDER BY 1", apple)).map((r) => r.username);
+  await push({ several: true }, mova); await push({ several: true }, dana); await push({ several: true }, dana);
+  assert.deepEqual(await owners(), ["dana", "mova"]);
+  await call("DELETE", "/api/push", { token: apple }, dana);
+  assert.deepEqual(await owners(), ["mova"]);
+  await push({}, dana);
+  assert.deepEqual(await owners(), ["dana"]);
+  await call("DELETE", "/api/push", { token: apple }, dana);
+  // Five wrong tries end a code
+  const paul = await join("paul");
+  await call("POST", "/api/account/code", {}, paul);
+  const right5 = code("paul@x.test"), wrong5 = right5 === "123456" ? "654321" : "123456";
+  for (let i = 0; i < 5; i++) assert.equal((await setPass({ code: wrong5, password: "secret9" }, paul)).status, 400);
+  assert.equal((await setPass({ code: right5, password: "secret9" }, paul)).status, 400);
+  // The address
+  const rita = await join("rita"), want = (email) => call("POST", "/api/account/code", { email }, rita);
+  assert.deepEqual([(await want("junk")).status, (await want("")).status, (await want("rita@x.test")).status, (await want("PAUL@x.test")).status], [400, 400, 400, 409]);
+  assert.equal((await want("Rita.New@x.test")).status, 200);
+  const old1 = code("rita@x.test"), new1 = code("rita.new@x.test");
+  const move = (body) => call("PUT", "/api/account/email", { email: "rita.new@x.test", ...body }, rita);
+  assert.equal((await move({ code: old1 })).status, 400);
+  assert.equal((await move({ fresh: new1 })).status, 400);
+  assert.equal((await move({ code: old1, fresh: new1, email: "thief@x.test" })).status, 400);
+  assert.equal((await setPass({ code: old1, password: "secret9" }, rita)).status, 400); // a code is good for one purpose
+  assert.deepEqual((await move({ code: old1, fresh: new1 })).body, { ok: true, email: "rita.new@x.test" });
+  assert.equal((await call("GET", "/api/session", null, rita)).status, 200);
+  assert.equal((await login("rita")).status, 401);
+  assert.equal((await call("POST", "/api/login", { email: "rita.new@x.test", password: "secret1" })).status, 200);
+
   assert.equal(/error/i.test(log), false, log);
   console.log("server ok");
 })().then(() => 0, (e) => { console.error(e, log); return 1; }).then((n) => { server.kill(); process.exit(n); });

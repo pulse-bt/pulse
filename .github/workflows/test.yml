@@ -21,7 +21,7 @@ jobs:
   android:
     if: ${{ inputs.only != 'ios' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v5
@@ -36,7 +36,9 @@ jobs:
       - name: Server and films
         timeout-minutes: 5
         run: |
-          bash test/run.sh && node test/limits.js && node test/api.js
+          bash test/run.sh
+          node test/limits.js
+          node test/api.js
           bash test/films.sh android/app/src/androidTest/assets
           cd android/app/src/main
           sed -i 's#https://pulsebt-chat.duckdns.org#http://10.0.2.2:8080#; s#wss://pulsebt-chat.duckdns.org#ws://10.0.2.2:8080#' java/com/pulsebt/android/*.kt
@@ -62,7 +64,7 @@ jobs:
           A="$ANDROID_HOME/platform-tools/adb"; O=android/app/build/outputs/apk
           "$A" install -r "$O/debug/app-debug.apk"; "$A" install -r "$O/androidTest/debug/app-debug-androidTest.apk"
           "$A" logcat -c
-          timeout 900 "$A" shell am instrument -w com.pulsebt.android.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt
+          timeout 1500 "$A" shell am instrument -w com.pulsebt.android.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt
           "$A" logcat -d -b crash,main | grep -E "AndroidRuntime|TestRunner|CameraX|Transformer|Recorder|VideoCapture" | tail -150 > logcat.txt || true
           mkdir shots; "$A" pull /sdcard/Download shots || true
           cat test/bot.log
@@ -80,7 +82,7 @@ jobs:
   ios:
     if: ${{ inputs.only != 'android' }}
     runs-on: ${{ inputs.mac }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Server and films
@@ -88,7 +90,9 @@ jobs:
           if [ '${{ inputs.mac }}' = macos-15 ]; then sudo xcode-select -s /Applications/Xcode_26.3.app; fi; xcodebuild -version
           brew install -q xcodegen ffmpeg
           echo '127.0.0.1 pulse.test' | sudo tee -a /etc/hosts # iOS may keep plain loopback away from a proxy
-          bash test/run.sh && node test/limits.js && node test/api.js
+          bash test/run.sh
+          node test/limits.js
+          node test/api.js
           bash test/films.sh /tmp/pulse-films; mkdir -p /tmp/pulse-shots
           cd ios
           sed -i '' 's#https://pulsebt-chat.duckdns.org#http://pulse.test:8080#; s#wss://pulsebt-chat.duckdns.org#ws://pulse.test:8080#' Sources/*.swift

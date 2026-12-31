@@ -11,8 +11,8 @@ android {
         applicationId = "com.pulsebt.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 73
-        versionName = "7.0.0"
+        versionCode = 74
+        versionName = "7.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -81,5 +81,6 @@ dependencies {
     androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
     implementation("io.getstream:stream-webrtc-android:1.3.10")
     implementation("dev.chrisbanes.haze:haze:0.7.3")
+    implementation("com.google.zxing:core:3.5.3")
     implementation("com.airbnb.android:lottie-compose:6.4.1")
 }

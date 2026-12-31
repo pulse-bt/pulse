@@ -7,13 +7,17 @@ enum Pref {
     static let letters = "pulse_letters", preview = "pulse_note_text"
     static let tap = "pulse_tap", loads = "pulse_loads", lockAfter = "pulse_lock_after"
     static let unseen = "pulse_hide_seen", cover = "pulse_cover", dense = "pulse_dense", corners = "pulse_corners"
-    static let strangers = "pulse_strangers", adds = "pulse_adds"
+    static let strangers = "pulse_strangers", adds = "pulse_adds", thrift = "pulse_thrift"
 
     static func register() {
         // Waiting for calls in the background costs battery, so only the person can switch it on
-        UserDefaults.standard.register(defaults: [calls: true, background: false, lowBattery: true, hideIP: false, who: "chats", calm: false, lock: false, letters: "16", preview: true, tap: "❤️", loads: "always", lockAfter: "0", corners: "20", strangers: "chats", adds: "all"])
+        UserDefaults.standard.register(defaults: usual)
         monitor.start(queue: .global(qos: .utility))
     }
+    static let usual: [String: Any] = [calls: true, background: false, lowBattery: true, hideIP: false, who: "chats", calm: false, lock: false, letters: "16", preview: true, tap: "❤️", loads: "always", lockAfter: "0", corners: "20", strangers: "chats", adds: "all"]
+    /// These belong to an account, the rest to the phone
+    private static let personal: Set<String> = [calls, who, unseen, strangers, adds]
+    static var own: UserDefaults { Slot.defaults(Slot.current) }
     private static let monitor = NWPathMonitor()
     /// When files load by themselves: always, wifi, never
     static var loadsNow: Bool {
@@ -24,7 +28,7 @@ enum Pref {
         }
     }
     static var lockMinutes: Double { Double(UserDefaults.standard.string(forKey: lockAfter) ?? "") ?? 0 }
-    static func on(_ key: String) -> Bool { UserDefaults.standard.bool(forKey: key) }
+    static func on(_ key: String, _ slot: String = Slot.current) -> Bool { (personal.contains(key) ? Slot.defaults(slot) : .standard).bool(forKey: key) }
     static var isCalm: Bool { on(calm) || UIAccessibility.isReduceMotionEnabled }
 }
 
@@ -32,19 +36,21 @@ struct SettingsView: View {
     @EnvironmentObject var mesh: MeshManager
     @EnvironmentObject var auth: AuthManager
     @ObservedObject private var net = Net.shared
-    @AppStorage(Pref.calls) private var calls = true
+    @AppStorage(Pref.calls, store: Pref.own) private var calls = true
     @AppStorage(Pref.background) private var background = false
     @AppStorage(Pref.lowBattery) private var lowBattery = true
     @AppStorage(Pref.hideIP) private var hideIP = false
-    @AppStorage(Pref.who) private var who = "chats"
+    @AppStorage(Pref.thrift) private var thrift = false
+    @State private var changing: AccountSheet.What?
+    @AppStorage(Pref.who, store: Pref.own) private var who = "chats"
     @AppStorage(Pref.calm) private var calm = false
     @AppStorage(Pref.lock) private var lock = false
     @AppStorage("pulse_theme") private var theme = "system"
     @AppStorage(Pref.letters) private var letters = "16"
     @AppStorage(Pref.preview) private var preview = true
-    @AppStorage(Pref.strangers) private var strangers = "chats"
-    @AppStorage(Pref.adds) private var adds = "all"
-    @AppStorage(Pref.unseen) private var unseen = false
+    @AppStorage(Pref.strangers, store: Pref.own) private var strangers = "chats"
+    @AppStorage(Pref.adds, store: Pref.own) private var adds = "all"
+    @AppStorage(Pref.unseen, store: Pref.own) private var unseen = false
     @AppStorage(Pref.cover) private var cover = false
     @AppStorage(Pref.dense) private var dense = false
     @AppStorage(Pref.corners) private var corners = "20"
@@ -70,6 +76,7 @@ struct SettingsView: View {
                             SwitchRow("Ждать звонки в фоне", "moon.zzz", Binding(get: { background }, set: { if $0 { warnBackground = true } else { background = false; CallKeeper.shared.refresh() } }), background ? "Включено. Тратит батарею" : "Выключено")
                             if background { SwitchRow("Выключать при низком заряде", "battery.25", $lowBattery, "Когда останется меньше 20%") }
                             SwitchRow("Скрывать мой IP", "eye.slash", $hideIP, "Звонок пойдёт через сервер Pulse", film: "eye", struck: true)
+                            SwitchRow("Экономить трафик", "antenna.radiowaves.left.and.right", $thrift, "Видео в групповом звонке меньше и проще")
                             ChoiceRow("Кто может звонить", "person.2", $who, [("all", "Все"), ("chats", "Мои чаты"), ("nobody", "Никто")])
                         }
                     }
@@ -123,6 +130,13 @@ struct SettingsView: View {
                     }
                     if !auth.statusMessage.isEmpty { Text(auth.statusMessage).font(.footnote).foregroundColor(.quiet).padding(.horizontal, 18) }
                 }
+                if auth.isAuthenticated {
+                    CardGroup {
+                        Button { changing = .password } label: { CardRow(title: "Сменить пароль", icon: "key") }
+                        Button { changing = .email } label: { CardRow(title: "Сменить почту", icon: "envelope") }
+                    }
+                    .padding(.top, 22)
+                }
                 CardGroup {
                     Button { confirmExit = true } label: {
                         CardRow(title: auth.isAuthenticated ? "Выйти" : "Войти в аккаунт", icon: "rectangle.portrait.and.arrow.right", color: auth.isAuthenticated ? .danger : .ink)
@@ -139,11 +153,11 @@ struct SettingsView: View {
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $warnBackground) { BackgroundCallsSheet { background = true; CallKeeper.shared.refresh() } }
         .sheet(isPresented: $deleting) { DeleteAccountSheet() }
+        .sheet(item: $changing) { AccountSheet(what: $0) }
         .sheet(isPresented: $walls) { WallSheet(chat: nil, tone: mesh.myTone) }
         .confirmationDialog(auth.isAuthenticated ? "Выйти из аккаунта? Чаты останутся на телефоне и откроются, когда ты войдёшь снова." : "Перейти ко входу?", isPresented: $confirmExit, titleVisibility: .visible) {
             Button(auth.isAuthenticated ? "Выйти" : "Продолжить", role: auth.isAuthenticated ? .destructive : nil) {
-                mesh.signOut()
-                auth.signOut()
+                Accounts.shared.current.signOut()
             }
         }
         .confirmationDialog("Чаты на телефоне заменятся сохранённой копией.", isPresented: $confirmRestore, titleVisibility: .visible) {
@@ -254,6 +268,78 @@ struct BackgroundCallsSheet: View {
     }
 }
 
+/// A new password by a code from the mail, or a new address by two codes
+struct AccountSheet: View {
+    enum What: String, Identifiable { case password, email; var id: String { rawValue } }
+    @EnvironmentObject var mesh: MeshManager
+    @EnvironmentObject var auth: AuthManager
+    @Environment(\.dismiss) private var dismiss
+    let what: What
+    @State private var step = 0
+    @State private var to = ""
+    @State private var mail = ""
+    @State private var code = ""
+    @State private var fresh = ""
+    @State private var password = ""
+    @State private var again = ""
+    @State private var busy = false
+    @State private var error: String?
+
+    private var address: Bool { what == .email }
+    private var title: String {
+        if step == 2 { return address ? "Почта изменена" : "Пароль изменён" }
+        return address ? "Сменить почту" : "Сменить пароль"
+    }
+    private var ready: Bool {
+        if step == 0 { return !address || mail.contains("@") }
+        return code.count == 6 && (address ? fresh.count == 6 : password.count >= 6 && password == again)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(title).font(.title2.weight(.semibold)).foregroundColor(.ink).padding(.top, 34)
+                if step == 0 {
+                    Text(address ? "Отправим код на старую и на новую почту" : "Отправим код на почту аккаунта").foregroundColor(.quiet)
+                    if address { TextField("Новая почта", text: $mail).keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled().modifier(FieldStyle()) }
+                } else if step == 1 {
+                    Text(address ? "Код действует 10 минут" : "Код отправлен на \(to) и действует 10 минут").foregroundColor(.quiet)
+                    TextField(address ? "Код с \(to)" : "Код из письма", text: $code).keyboardType(.numberPad).modifier(FieldStyle())
+                    if address { TextField("Код с новой почты", text: $fresh).keyboardType(.numberPad).modifier(FieldStyle()) } else {
+                        SecureField("Новый пароль, от 6 символов", text: $password).textContentType(.newPassword).modifier(FieldStyle())
+                        SecureField("Ещё раз", text: $again).textContentType(.newPassword).modifier(FieldStyle())
+                        if !again.isEmpty, again != password { Text("Пароли не совпадают").font(.footnote).foregroundColor(.danger) }
+                    }
+                    Text("На других устройствах нужно будет войти заново").font(.footnote).foregroundColor(.quiet)
+                } else { Text("Этот телефон остался в аккаунте, остальные вышли").foregroundColor(.quiet) }
+                if let error = error { Text(error).font(.footnote).foregroundColor(.danger) }
+                WideButton(title: step == 0 ? "Отправить код" : step == 1 ? "Сменить" : "Готово", busy: busy, action: run).disabled(step < 2 && !ready).opacity(step < 2 && !ready ? 0.5 : 1)
+            }
+            .padding(.horizontal, 22).padding(.bottom, 24)
+        }
+        .background(Color.paper.ignoresSafeArea()).presentationDetents([.medium, .large])
+    }
+
+    private func run() {
+        if step == 2 { return dismiss() }
+        busy = true
+        Task {
+            let clean = mail.trimmingCharacters(in: .whitespaces)
+            if step == 0 {
+                let sent = await auth.askAccountCode(newEmail: address ? clean : nil)
+                to = sent.to
+                error = sent.error
+            } else if address {
+                error = await auth.changeEmail(code: code, fresh: fresh, newEmail: clean, crypto: mesh.crypto)
+            } else {
+                error = await auth.changePassword(code: code, password: password)
+            }
+            busy = false
+            if error == nil { step += 1 }
+        }
+    }
+}
+
 struct DeleteAccountSheet: View {
     @EnvironmentObject var mesh: MeshManager
     @EnvironmentObject var auth: AuthManager
@@ -276,6 +362,7 @@ struct DeleteAccountSheet: View {
                     dismiss()
                     mesh.eraseAccount()
                     auth.logout()
+                    Accounts.shared.leave(Accounts.shared.current)
                 }
             }
             .disabled(password.isEmpty)
